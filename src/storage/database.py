@@ -254,54 +254,56 @@ class Database:
         return account
 
     def update_account(self, account_id: int, field: str, value: object) -> Account:
-        account = self.get_account(account_id)
-        if account is None:
-            raise StorageError(t("core.storage.account.not_found"))
+        # One lock for the whole read-modify-write, so two edits cannot overwrite each other's field.
+        with self._lock:
+            account = self.get_account(account_id)
+            if account is None:
+                raise StorageError(t("core.storage.account.not_found"))
 
-        title = account.title
-        username = account.username
-        password = account.password
-        games: Sequence[int] = account.games
-        custom_game_name = account.custom_game_name
-        shared_secret = account.shared_secret
+            title = account.title
+            username = account.username
+            password = account.password
+            games: Sequence[int] = account.games
+            custom_game_name = account.custom_game_name
+            shared_secret = account.shared_secret
 
-        if field == "title":
-            title = str(value)
-        elif field == "username":
-            username = str(value)
-        elif field == "password":
-            password = str(value)
-        elif field == "games":
-            games = value  # type: ignore[assignment]
-        elif field == "custom_game_name":
-            custom_game_name = str(value).strip()
-            if len(custom_game_name) > 64 or any(ord(char) < 32 or ord(char) == 127 for char in custom_game_name):
-                raise StorageError(t("core.storage.custom_game.invalid"))
-        elif field == "shared_secret":
-            raw_secret = str(value).strip()
-            shared_secret = normalize_shared_secret(raw_secret) if raw_secret else ""
-        else:
-            raise StorageError(t("core.storage.field.unknown"))
+            if field == "title":
+                title = str(value)
+            elif field == "username":
+                username = str(value)
+            elif field == "password":
+                password = str(value)
+            elif field == "games":
+                games = value  # type: ignore[assignment]
+            elif field == "custom_game_name":
+                custom_game_name = str(value).strip()
+                if len(custom_game_name) > 64 or any(ord(char) < 32 or ord(char) == 127 for char in custom_game_name):
+                    raise StorageError(t("core.storage.custom_game.invalid"))
+            elif field == "shared_secret":
+                raw_secret = str(value).strip()
+                shared_secret = normalize_shared_secret(raw_secret) if raw_secret else ""
+            else:
+                raise StorageError(t("core.storage.field.unknown"))
 
-        title, username, password, normalised_games = self._validate_account(title, username, password, games)
-        try:
-            with self._lock, self._connection:
-                self._connection.execute(
-                    """
-                    UPDATE accounts
-                    SET title = ?, username = ?, password = ?, games_json = ?, custom_game_name = ?,
-                        shared_secret = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (title, username, password, json.dumps(normalised_games), custom_game_name,
-                     shared_secret, self._now(), int(account_id)),
-                )
-        except sqlite3.IntegrityError as error:
-            raise StorageError(t("core.storage.title.duplicate")) from error
-        updated = self.get_account(account_id)
-        if updated is None:
-            raise StorageError(t("core.storage.account.update_failed"))
-        return updated
+            title, username, password, normalised_games = self._validate_account(title, username, password, games)
+            try:
+                with self._connection:
+                    self._connection.execute(
+                        """
+                        UPDATE accounts
+                        SET title = ?, username = ?, password = ?, games_json = ?, custom_game_name = ?,
+                            shared_secret = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (title, username, password, json.dumps(normalised_games), custom_game_name,
+                         shared_secret, self._now(), int(account_id)),
+                    )
+            except sqlite3.IntegrityError as error:
+                raise StorageError(t("core.storage.title.duplicate")) from error
+            updated = self.get_account(account_id)
+            if updated is None:
+                raise StorageError(t("core.storage.account.update_failed"))
+            return updated
 
     def delete_account(self, account_id: int) -> bool:
         with self._lock, self._connection:

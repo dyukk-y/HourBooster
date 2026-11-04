@@ -64,7 +64,7 @@ async def main(database_path: Path, setup: bool = False) -> None:
             raise ConfigurationError(t("core.main.commands_rejected")) from None
         logger.info(t("core.main.started"))
         notifications = asyncio.create_task(send_session_alerts(bot, app_config.allowed_user_id, sessions.alerts))
-        sessions.autostart(app_config.allowed_user_id)
+        sessions.autostart()
         await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types())
     finally:
         try:

@@ -74,6 +74,17 @@ def extract_shared_secret(text: str) -> str:
     return normalize_shared_secret(body)
 
 
+def resolve_shared_secret(text: str, expected_login: Optional[str] = None) -> str:
+    """The shared_secret in pasted or uploaded text; a maFile of another login than ``expected_login`` is refused."""
+    body = (text or "").strip().lstrip("﻿")
+    if body.startswith("{"):
+        mafile = parse_mafile(body)
+        if expected_login is not None and mafile.account_name.casefold() != expected_login.casefold():
+            raise GuardSecretError(t("steam.guard.other_login"))
+        return mafile.shared_secret
+    return extract_shared_secret(text)
+
+
 def generate_code(shared_secret: str, timestamp: Optional[float] = None) -> str:
     moment = int(time.time() if timestamp is None else timestamp)
     return generate_twofactor_code_for_time(base64.b64decode(shared_secret), moment)

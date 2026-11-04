@@ -19,9 +19,7 @@ async def send_session_alerts(bot, owner_id: int, alerts: queue.Queue) -> None:
         except queue.Empty:
             await asyncio.sleep(0.5)
             continue
-        # Older producers put 3-tuples without a kind; those are warnings.
-        account_id, title, reason = item[:3]
-        kind = item[3] if len(item) > 3 else "warning"
+        account_id, title, reason, kind = item
         icon = "✅" if kind == "ok" else "⚠️"
         text = "{0} <b>Steam: {1}</b>\n\n{2}".format(icon, html.escape(title), html.escape(reason))
         delay = 2

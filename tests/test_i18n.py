@@ -15,12 +15,12 @@ from aiogram.types import InlineKeyboardMarkup
 from src import i18n
 from src.i18n import Text
 from src.bot import controller as controller_module
-from src.bot import ui
+from src.bot import single_message, ui
 from src.bot.controller import BoosterController
 from src.steam import game_names
 from src.steam.guard import generate_code
 from src.steam.auth import AuthError
-from src.steam.steam_manager import SessionSnapshot, SessionStatus, SteamSessionManager, _Session, _message
+from src.steam.steam_manager import SessionSnapshot, SessionStatus, SteamSessionManager, Session, message_of
 from src.storage import Account, AccountStats, Database
 
 CYR = re.compile("[Ѐ-ӿ]")
@@ -91,8 +91,8 @@ class LazyTextTests(LanguageCase):
     def test_text_works_as_a_format_parameter_and_in_exceptions(self):
         i18n.set_language("en")
         error = AuthError(Text("steam.auth.bad_code"), 88)
-        self.assertIs(_message(error).__class__, Text)
-        nested = Text("steam.session.no_connection", reason=_message(error))
+        self.assertIs(message_of(error).__class__, Text)
+        nested = Text("steam.session.no_connection", reason=message_of(error))
         english = str(nested)
         self.assertIn(str(error), english)
         i18n.set_language("ru")
@@ -105,7 +105,7 @@ class LazyTextTests(LanguageCase):
             try:
                 account = database.create_account("Main", "login", "pw", [730])
                 manager = SteamSessionManager(database)
-                manager._sessions[account.id] = _Session(
+                manager._sessions[account.id] = Session(
                     account=account, status=SessionStatus.ERROR, error=Text("steam.session.too_many_logins"))
                 i18n.set_language("en")
                 english = manager.get_snapshot(account.id).error
@@ -334,7 +334,7 @@ class ToggleTests(unittest.IsolatedAsyncioTestCase):
             self.fail("the screen did not update by itself")
 
         with mock.patch.object(controller_module.steam_clock, "now", side_effect=clock), \
-                mock.patch.object(ui.asyncio, "sleep", fast_sleep), \
+                mock.patch.object(single_message.asyncio, "sleep", fast_sleep), \
                 mock.patch.object(controller_module, "CODE_VIEW_SECONDS", 0.3):
             await self.controller.render_code(1, account.id, 0, True)
             await edits(3)

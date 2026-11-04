@@ -185,9 +185,17 @@ src/
 ├── config_manager.py   # работа с настройками Telegram
 ├── i18n.py             # язык интерфейса и функция t()
 ├── locales/            # каталоги сообщений: английский и русский
-├── bot/                # Telegram-слой: контроллер, UI, состояния, проверка доступа, уведомления
-├── steam/              # вход в Steam, управление сессиями, названия игр
-│   └── guard.py        # shared_secret, коды Steam Guard, время Steam
+├── bot/                # Telegram-слой
+│   ├── controller.py   # маршрутизация кнопок (одна таблица), экраны, формы
+│   ├── ui.py           # тексты и клавиатуры всех экранов
+│   ├── single_message.py  # единственное редактируемое сообщение в чате, автообновление
+│   └── notifications.py   # отдельные уведомления владельцу
+├── steam/              # сторона Steam
+│   ├── steam_manager.py   # поток на аккаунт: переподключение, раунд входа, учёт времени
+│   ├── session.py      # состояние сессии, статусы, сигналы управления
+│   ├── auth.py         # Steam AuthenticationService и вход по токену
+│   ├── guard.py        # shared_secret, коды Steam Guard, время Steam
+│   └── game_names.py   # названия игр из магазина Steam
 └── storage/            # база данных SQLite
 tests/                  # модульные тесты (unittest, поддельный Steam, без сети)
 .github/workflows/      # GitHub Actions: тесты на Linux и Windows

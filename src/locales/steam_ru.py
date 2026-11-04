@@ -74,6 +74,7 @@ MESSAGES = {
     "steam.guard.mafile_no_account": "В maFile нет поля account_name.",
     "steam.guard.mafile_no_secret": "В maFile нет поля shared_secret.",
     "steam.guard.empty": "Пустое значение: пришлите shared_secret или содержимое maFile.",
+    "steam.guard.other_login": "maFile принадлежит другому логину Steam, проверьте файл.",
     "steam.guard.otpauth_no_secret": "В otpauth-ссылке нет параметра secret.",
     "steam.guard.otpauth_unreadable": "Не удалось прочитать secret из otpauth-ссылки.",
 }

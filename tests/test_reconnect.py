@@ -21,7 +21,6 @@ from src.steam.steam_manager import SessionStatus, SteamSessionManager
 from src.storage import Database
 
 NOW = 1700000000.0
-USER = 1
 
 
 class World:
@@ -40,6 +39,8 @@ class World:
         self.tokens_issued = 0
         self.approved = False
         self.expire_submits = 0
+        self.submit_errors = []   # raised by the next submit_code calls, before anything else
+        self.poll_errors = []     # raised by the next poll calls
 
 
 def make_fakes(world):
@@ -58,6 +59,8 @@ def make_fakes(world):
 
         def submit_code(self, code):
             world.submitted.append(code)
+            if world.submit_errors:
+                raise world.submit_errors.pop(0)
             if world.guard_type == "confirmation":
                 raise AuthError(t("steam.auth.confirm_in_app"))
             if world.expire_submits:
@@ -68,6 +71,8 @@ def make_fakes(world):
             self.accepted = True
 
         def poll(self):
+            if world.poll_errors:
+                raise world.poll_errors.pop(0)
             if world.guard_type == "confirmation" and world.approved:
                 self.accepted = True
             if not self.accepted:
@@ -154,7 +159,7 @@ class ManagerCase(unittest.TestCase):
         self.world.valid_codes = {generate_code(self.secret, NOW)}
 
     def start(self):
-        self.manager.start(self.account, USER)
+        self.manager.start(self.account)
 
     def status(self):
         return self.manager.get_snapshot(self.account.id).status
@@ -315,7 +320,7 @@ class GuardTests(ManagerCase):
         self.assertEqual(self.drain_alerts(), [])
 
         self.world.valid_codes = {"ABCDE"}
-        snapshot = self.manager.submit_guard_code(USER, "ABCDE", self.account.id)
+        snapshot = self.manager.submit_guard_code("ABCDE", self.account.id)
         self.assertEqual(snapshot.status, SessionStatus.CONNECTING)
         self.wait_status(SessionStatus.ACTIVE)
         self.assertEqual(self.world.submitted[-1], "ABCDE")
@@ -325,7 +330,7 @@ class GuardTests(ManagerCase):
         self.world.valid_codes = {"GOOD"}
         self.start()
         self.wait_status(SessionStatus.AWAITING_GUARD)
-        self.manager.submit_guard_code(USER, "GOOD", self.account.id)
+        self.manager.submit_guard_code("GOOD", self.account.id)
         self.wait_status(SessionStatus.ACTIVE)
 
         self.world.logon_results = [EResult.AccessDenied]
@@ -339,7 +344,7 @@ class GuardTests(ManagerCase):
         self.assertEqual(self.status(), SessionStatus.AWAITING_GUARD)
         self.assertEqual(self.drain_alerts(), [])
 
-        self.manager.submit_guard_code(USER, "GOOD", self.account.id)
+        self.manager.submit_guard_code("GOOD", self.account.id)
         self.wait_status(SessionStatus.ACTIVE)
 
     def test_expired_request_resubmits_the_typed_code(self):
@@ -348,7 +353,7 @@ class GuardTests(ManagerCase):
         self.world.expire_submits = 1
         self.start()
         self.wait_status(SessionStatus.AWAITING_GUARD)
-        self.manager.submit_guard_code(USER, "GOOD", self.account.id)
+        self.manager.submit_guard_code("GOOD", self.account.id)
         self.wait_status(SessionStatus.ACTIVE)
         self.assertEqual(self.world.begin_calls, 2)
         self.assertEqual(self.world.submitted, ["GOOD", "GOOD"])
@@ -365,7 +370,7 @@ class GuardTests(ManagerCase):
         self.world.guard_type = "confirmation"
         self.start()
         self.wait_status(SessionStatus.AWAITING_GUARD)
-        self.manager.submit_guard_code(USER, "123", self.account.id)
+        self.manager.submit_guard_code("123", self.account.id)
         self.wait_for(lambda: self.world.submitted == ["123"] and self.status() == SessionStatus.AWAITING_GUARD,
                       "возврат к ожиданию подтверждения")
         self.assertEqual(self.manager.get_snapshot(self.account.id).error, t("steam.auth.confirm_in_app"))
@@ -385,6 +390,56 @@ class GuardTests(ManagerCase):
         time.sleep(0.1)
         self.assertEqual(self.world.begin_calls, 1)
         self.assertEqual(len(self.world.clients), 0)
+
+
+class LoginRoundTests(ManagerCase):
+    """Branches of the Guard/poll loop that a real Steam only reaches under load."""
+
+    def test_transient_error_while_submitting_retries_the_same_code(self):
+        self.world.guard_type = "mobile"
+        self.with_secret()
+        self.world.submit_errors = [AuthError(t("steam.auth.unreachable"), transient=True)]
+        self.start()
+        self.wait_status(SessionStatus.ACTIVE)
+        self.assertEqual(self.world.submitted, [generate_code(self.secret, NOW)] * 2)
+        self.assertEqual(self.world.begin_calls, 1)
+
+    def test_a_few_transient_poll_failures_are_ridden_out(self):
+        self.world.poll_errors = [AuthError(t("steam.auth.unreachable"), transient=True)] * 3
+        self.start()
+        self.wait_status(SessionStatus.ACTIVE)
+        self.assertEqual(self.world.begin_calls, 1)
+
+    def test_too_many_poll_failures_end_the_round_and_a_later_one_succeeds(self):
+        self.world.poll_errors = [AuthError(t("steam.auth.unreachable"), transient=True)] * 3
+        with mock.patch.object(steam_manager, "POLL_FAILURES_BEFORE_RETRY", 2):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+        self.assertEqual(self.world.begin_calls, 2)
+        self.assertEqual(self.drain_alerts(), [])
+
+    def test_request_expiring_during_polling_starts_a_new_login_when_a_secret_is_saved(self):
+        self.with_secret()
+        self.world.poll_errors = [AuthError(t("steam.auth.request_expired"), 27)]
+        self.start()
+        self.wait_status(SessionStatus.ACTIVE)
+        self.assertEqual(self.world.begin_calls, 2)
+
+    def test_request_expiring_during_a_manual_start_without_a_secret_is_an_error(self):
+        self.world.poll_errors = [AuthError(t("steam.auth.request_expired"), 27)]
+        self.start()
+        self.wait_status(SessionStatus.ERROR)
+        self.assertEqual(self.manager.get_snapshot(self.account.id).error, t("steam.session.login_expired"))
+        self.assertEqual(self.world.begin_calls, 1)
+
+    def test_stopping_while_waiting_for_a_code_ends_the_login(self):
+        self.world.guard_type = "mobile"
+        self.start()
+        self.wait_status(SessionStatus.AWAITING_GUARD)
+        self.assertEqual(self.manager.cancel_pending(self.account.id), self.account.id)
+        self.wait_status(SessionStatus.STOPPED)
+        self.assertIsNone(self.manager.cancel_pending(self.account.id))
+        self.assertIsNone(self.manager.submit_guard_code("X", self.account.id))
 
 
 class KickAndPauseTests(ManagerCase):
@@ -469,11 +524,11 @@ class AutostartTests(ManagerCase):
 
         restarted = SteamSessionManager(self.database)
         self.addCleanup(restarted.shutdown)
-        self.assertEqual(restarted.autostart(USER), 1)
+        self.assertEqual(restarted.autostart(), 1)
         self.wait_for(lambda: restarted.get_snapshot(self.account.id).status == SessionStatus.ACTIVE,
                       "автозапуск аккаунта после перезапуска")
         self.assertEqual(restarted.get_snapshot(other.id).status, SessionStatus.IDLE)
-        self.assertEqual(restarted.autostart(USER), 0)
+        self.assertEqual(restarted.autostart(), 0)
 
     def test_hard_failure_does_not_repeat_on_every_restart(self):
         self.world.begin_errors = [AuthError("Steam не принял логин или пароль (код 5).", 5)]
@@ -485,7 +540,7 @@ class AutostartTests(ManagerCase):
         self.world.guard_type = "mobile"
         self.world.valid_codes = {"GOOD"}
         self.database.set_autostart(self.account.id, True)
-        self.assertEqual(self.manager.autostart(USER), 1)
+        self.assertEqual(self.manager.autostart(), 1)
         self.wait_status(SessionStatus.AWAITING_GUARD)
         alerts = self.drain_alerts()
         self.assertEqual(len(alerts), 1)
@@ -493,7 +548,7 @@ class AutostartTests(ManagerCase):
 
         time.sleep(0.6)  # twice the deadline of a start the owner is watching
         self.assertEqual(self.status(), SessionStatus.AWAITING_GUARD)
-        self.manager.submit_guard_code(USER, "GOOD", self.account.id)
+        self.manager.submit_guard_code("GOOD", self.account.id)
         self.wait_status(SessionStatus.ACTIVE)
         self.assertTrue(self.remembered())
 
@@ -501,7 +556,7 @@ class AutostartTests(ManagerCase):
         self.world.guard_type = "mobile"
         self.with_secret()
         self.database.set_autostart(self.account.id, True)
-        self.manager.autostart(USER)
+        self.manager.autostart()
         self.wait_status(SessionStatus.ACTIVE)
         self.assertEqual(self.drain_alerts(), [])
 
@@ -509,14 +564,14 @@ class AutostartTests(ManagerCase):
         self.world.logon_hook = lambda client: client.say(
             EMsg.ClientPlayingSessionState, playing_blocked=True, playing_app=0)
         self.database.set_autostart(self.account.id, True)
-        self.manager.autostart(USER)
+        self.manager.autostart()
         self.wait_status(SessionStatus.PAUSED)
         self.assertTrue(self.remembered())
 
     def test_unattended_outage_alerts_even_before_the_first_login(self):
         self.world.logon_results = [EResult.Timeout] * 12
         self.database.set_autostart(self.account.id, True)
-        self.manager.autostart(USER)
+        self.manager.autostart()
         self.wait_for(lambda: self.manager.alerts.qsize() >= 2, "оповещения об обрыве и восстановлении")
         self.assertEqual([item[3] for item in self.drain_alerts()], ["warning", "ok"])
 

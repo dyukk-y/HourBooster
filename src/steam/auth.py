@@ -26,7 +26,8 @@ LOGON_TIMEOUT = 45.0
 
 
 class AuthError(Exception):
-    def __init__(self, message: str, code: int = 0, transient: bool = False, retry_after: float = 0.0):
+    def __init__(self, message: object, code: int = 0, transient: bool = False, retry_after: float = 0.0):
+        # ``message`` is usually a lazily resolved Text; ``str(error)`` renders it in the active language.
         super().__init__(message)
         self.code = code
         self.transient = transient

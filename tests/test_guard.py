@@ -65,6 +65,18 @@ class SecretParsingTests(unittest.TestCase):
                 with self.assertRaises(guard.GuardSecretError):
                     guard.extract_shared_secret(value)
 
+    def test_resolve_accepts_every_form_and_checks_the_login_of_a_mafile(self):
+        body = json.dumps({"account_name": "Login", "shared_secret": self.secret})
+        self.assertEqual(guard.resolve_shared_secret(self.secret), self.secret)
+        self.assertEqual(guard.resolve_shared_secret("﻿" + body), self.secret)
+        self.assertEqual(guard.resolve_shared_secret(body, "login"), self.secret)  # case-insensitive
+        self.assertEqual(guard.resolve_shared_secret(body, None), self.secret)
+        with self.assertRaises(guard.GuardSecretError) as caught:
+            guard.resolve_shared_secret(body, "someone_else")
+        self.assertEqual(str(caught.exception), t("steam.guard.other_login"))
+        # a bare secret carries no login, so there is nothing to compare
+        self.assertEqual(guard.resolve_shared_secret(self.secret, "someone_else"), self.secret)
+
     def test_error_message_does_not_echo_the_secret(self):
         with self.assertRaises(guard.GuardSecretError) as caught:
             guard.extract_shared_secret(self.secret[:-4] + "!!!!")

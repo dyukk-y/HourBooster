@@ -74,6 +74,7 @@ MESSAGES = {
     "steam.guard.mafile_no_account": "The maFile has no account_name field.",
     "steam.guard.mafile_no_secret": "The maFile has no shared_secret field.",
     "steam.guard.empty": "Empty value: send the shared_secret or the contents of a maFile.",
+    "steam.guard.other_login": "This maFile belongs to a different Steam login, check the file.",
     "steam.guard.otpauth_no_secret": "The otpauth link has no secret parameter.",
     "steam.guard.otpauth_unreadable": "Could not read the secret from the otpauth link.",
 }

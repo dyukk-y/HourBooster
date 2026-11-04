@@ -1,0 +1,107 @@
+import os
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from src import i18n
+from src.bot.controller import AccountCallback, BoosterController, parse_account_callback
+from src.steam.steam_manager import SteamSessionManager
+from src.storage import Database
+
+
+class ParseCallbackTests(unittest.TestCase):
+    def test_page_is_optional_and_never_negative(self):
+        self.assertEqual(parse_account_callback("stop:7"), AccountCallback("stop", 7, 0))
+        self.assertEqual(parse_account_callback("stop:7:3"), AccountCallback("stop", 7, 3))
+        self.assertEqual(parse_account_callback("stop:7:-2"), AccountCallback("stop", 7, 0))
+
+    def test_field_buttons_carry_the_field_name_before_the_page(self):
+        self.assertEqual(parse_account_callback("field:7:games:2"), AccountCallback("field", 7, 2, "games"))
+        self.assertEqual(parse_account_callback("field:7:title"), AccountCallback("field", 7, 0, "title"))
+
+    def test_malformed_data_is_rejected(self):
+        for data in ("", "stop", "stop:x", "stop:1:y", "stop:1:2:3", "field:1", "field:1:a:b:c", "field:x:a"):
+            with self.subTest(data=data):
+                self.assertIsNone(parse_account_callback(data))
+
+
+class ControllerCase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.database = Database(Path(self.temp.name) / "t.sqlite3")
+        self.addCleanup(self.database.close)
+        self.addCleanup(i18n.set_language, os.environ.get("TEST_LANG", "en"))
+        i18n.set_language("en")
+        self.bot = mock.AsyncMock()
+        self.bot.send_message.return_value = types.SimpleNamespace(message_id=5)
+        self.database.set_control_message(1, 5)
+        self.sessions = SteamSessionManager(self.database)
+        self.controller = BoosterController(self.bot, self.database, self.sessions)
+        self.account = self.database.create_account("Main", "login", "pw", [730])
+
+    def callback(self, data):
+        return types.SimpleNamespace(
+            data=data, answer=mock.AsyncMock(), from_user=types.SimpleNamespace(id=1),
+            message=types.SimpleNamespace(chat=types.SimpleNamespace(id=1), message_id=5),
+        )
+
+    def last_screen(self):
+        call = self.bot.edit_message_text.call_args
+        return call.kwargs["text"], [b.text for row in call.kwargs["reply_markup"].inline_keyboard for b in row]
+
+
+class CallbackDispatchTests(ControllerCase):
+    async def test_broken_or_unknown_buttons_fall_back_to_the_home_screen(self):
+        for data in ("start:oops", "field:1", "mystery:1:0", "stop"):
+            with self.subTest(data=data):
+                self.bot.edit_message_text.reset_mock()
+                await self.controller.handle_callback(self.callback(data), mock.AsyncMock())
+                self.assertIn("Steam Hour Booster", self.last_screen()[0])
+
+    async def test_stats_keeps_the_pending_code_prompt_but_opening_the_card_clears_it(self):
+        state = mock.AsyncMock()
+        await self.controller.handle_callback(self.callback("stats:{0}:0".format(self.account.id)), state)
+        state.clear.assert_not_called()
+        await self.controller.handle_callback(self.callback("account:{0}:0".format(self.account.id)), state)
+        state.clear.assert_awaited_once()
+
+    async def test_a_running_account_cannot_be_edited_or_deleted(self):
+        with mock.patch.object(self.sessions, "has_live_session", return_value=True):
+            for data in ("edit:{0}:0", "delete:{0}:0", "confirm_delete:{0}:0", "clear_secret:{0}:0",
+                         "field:{0}:title:0"):
+                with self.subTest(data=data):
+                    self.bot.edit_message_text.reset_mock()
+                    await self.controller.handle_callback(self.callback(data.format(self.account.id)), mock.AsyncMock())
+                    self.assertIn("Login:", self.last_screen()[0])  # the account card
+        self.assertIsNotNone(self.database.get_account(self.account.id))
+
+
+class CancelTests(ControllerCase):
+    async def test_cancel_button_of_a_login_cancels_exactly_that_account(self):
+        with mock.patch.object(self.sessions, "cancel_pending", return_value=self.account.id) as cancel:
+            await self.controller.handle_callback(
+                self.callback("cancel_login:{0}:0".format(self.account.id)), mock.AsyncMock())
+        cancel.assert_called_once_with(self.account.id)
+
+    async def test_cancelling_an_unrelated_form_never_touches_a_login(self):
+        state = mock.AsyncMock()
+        state.get_data.return_value = {"page": 0}  # the add-account form has no account
+        with mock.patch.object(self.sessions, "cancel_pending") as cancel:
+            await self.controller.handle_callback(self.callback("cancel"), state)
+        cancel.assert_not_called()
+        self.assertIn("Steam Hour Booster", self.last_screen()[0])
+
+    async def test_cancelling_the_code_prompt_cancels_its_login(self):
+        state = mock.AsyncMock()
+        state.get_data.return_value = {"account_id": self.account.id, "page": 0}
+        with mock.patch.object(self.sessions, "cancel_pending", return_value=self.account.id) as cancel:
+            await self.controller.handle_callback(self.callback("cancel"), state)
+        cancel.assert_called_once_with(self.account.id)
+        self.assertIn("Login:", self.last_screen()[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

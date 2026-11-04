@@ -185,9 +185,17 @@ src/
 ├── config_manager.py   # Telegram settings handling
 ├── i18n.py             # interface language setting and t() lookup
 ├── locales/            # message catalogs: English and Russian
-├── bot/                # Telegram layer: controller, UI, states, access check, alerts
-├── steam/              # Steam login, session management, game names
-│   └── guard.py        # shared_secret, Steam Guard codes, Steam time
+├── bot/                # Telegram layer
+│   ├── controller.py   # button routing (one table), screens, forms
+│   ├── ui.py           # texts and keyboards of every screen
+│   ├── single_message.py  # the one edited message per chat, live refresh
+│   └── notifications.py   # separate owner alerts
+├── steam/              # Steam side
+│   ├── steam_manager.py   # worker per account: reconnect, login round, boost time
+│   ├── session.py      # session state, statuses, control-flow signals
+│   ├── auth.py         # Steam AuthenticationService and token logon
+│   ├── guard.py        # shared_secret, Steam Guard codes, Steam time
+│   └── game_names.py   # game names from the Steam store
 └── storage/            # SQLite database
 tests/                  # unit tests (unittest, fake Steam, no network)
 .github/workflows/      # GitHub Actions: tests on Linux and Windows

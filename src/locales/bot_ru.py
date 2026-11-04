@@ -123,7 +123,6 @@ MESSAGES = {
     "bot.edit.field": "<b>✏️ {title}</b>\n\n{prompt}",
     "bot.edit.error": "⚠️ {error}\n\nОтправьте значение ещё раз или отмените действие.",
     "bot.error.custom_game_empty": "Введите название или используйте кнопку «Убрать кастомную игру» в настройках.",
-    "bot.error.mafile_other_login": "maFile принадлежит другому логину Steam, проверьте файл.",
     "bot.error.file_too_large": "Файл слишком большой для maFile (максимум 64 КБ).",
     "bot.error.download_failed": "Не удалось скачать файл из Telegram. Попробуйте ещё раз.",
     # Steam Guard code entry

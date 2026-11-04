@@ -4,7 +4,7 @@ import asyncio
 import html
 import logging
 import time
-from typing import Optional, Tuple
+from typing import Awaitable, Callable, Dict, NamedTuple, Optional
 
 from aiogram import Bot, Router
 from aiogram.exceptions import TelegramAPIError
@@ -13,17 +13,17 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ..i18n import LANGUAGE_SETTING, other_language, set_language, t
-from ..storage import Account, Database, StorageError, parse_game_ids
+from ..storage import Database, StorageError, parse_game_ids
 from ..steam.guard import (
-    GuardSecretError, code_seconds_left, extract_shared_secret, generate_code, parse_mafile, steam_clock,
+    GuardSecretError, code_seconds_left, generate_code, parse_mafile, resolve_shared_secret, steam_clock,
 )
 from ..steam.steam_manager import LIVE_STATUSES, SessionStatus, SteamSessionManager
 from ..steam.game_names import GameNames
 from .commands import set_bot_commands
+from .single_message import SingleMessageUI
 from .states import AccountForm, GuardCode
 from .ui import (
     PAGE_SIZE,
-    SingleMessageUI,
     account_keyboard,
     account_text,
     code_keyboard,
@@ -43,6 +43,30 @@ MAX_IMPORT_LINES = 15
 CODE_VIEW_SECONDS = 300
 
 
+class AccountCallback(NamedTuple):
+    action: str
+    account_id: int
+    page: int = 0
+    arg: str = ""  # the field name of a "field" button
+
+
+AccountAction = Callable[[int, AccountCallback, FSMContext], Awaitable[None]]
+
+
+def parse_account_callback(data: str) -> Optional[AccountCallback]:
+    """``action:id[:page]`` (``field:id:name[:page]``); None when the data is not shaped like that."""
+    parts = data.split(":")
+    has_name = parts[0] == "field"
+    if len(parts) not in ((3, 4) if has_name else (2, 3)):
+        return None
+    try:
+        account_id = int(parts[1])
+        page = max(0, int(parts[-1])) if len(parts) == (4 if has_name else 3) else 0
+    except ValueError:
+        return None
+    return AccountCallback(parts[0], account_id, page, parts[2] if has_name else "")
+
+
 class BoosterController:
     def __init__(self, bot: Bot, database: Database, sessions: SteamSessionManager) -> None:
         self.bot = bot
@@ -51,6 +75,7 @@ class BoosterController:
         self.ui = SingleMessageUI(bot, database)
         self.game_names = GameNames()
         self._import_lock = asyncio.Lock()
+        self._account_actions = self._build_account_actions()
         self.router = Router(name="booster-controller")
         self.router.message.middleware(self.ui.navigation_middleware)
         self.router.callback_query.middleware(self.ui.navigation_middleware)
@@ -96,13 +121,6 @@ class BoosterController:
         return raw.decode("utf-8", errors="replace")
 
     @staticmethod
-    def _parse_callback(data: str, expected_parts: int) -> Optional[Tuple[str, ...]]:
-        parts = tuple(data.split(":"))
-        if len(parts) != expected_parts:
-            return None
-        return parts
-
-    @staticmethod
     def _page(value: object) -> int:
         try:
             return max(0, int(value))
@@ -114,14 +132,8 @@ class BoosterController:
         await self.render_home(self._chat_id(message), 0, start_refresh=True)
 
     async def cancel_command(self, message: Message, state: FSMContext) -> None:
-        data = await state.get_data()
-        await state.clear()
-        account_id = self.sessions.cancel_pending(message.from_user.id, data.get("account_id"))
         await self._delete_input(message)
-        if account_id:
-            await self.render_account(self._chat_id(message), account_id, self._page(data.get("page")), True)
-        else:
-            await self.render_home(self._chat_id(message), self._page(data.get("page")), True)
+        await self._cancel(self._chat_id(message), state)
 
     async def unknown_message(self, message: Message) -> None:
         await self.render_home(self._chat_id(message), 0, True)
@@ -139,112 +151,79 @@ class BoosterController:
             return
         if data == "new":
             await self.begin_add(chat_id, state)
-            return
-        if data == "import_guard":
+        elif data == "import_guard":
             await self.begin_import(chat_id, state)
-            return
-        if data == "lang":
+        elif data == "lang":
             await state.clear()
             await self.switch_language(chat_id)
-            return
-        if data == "cancel":
-            form_data = await state.get_data()
+        elif data == "cancel":
+            await self._cancel(chat_id, state)
+        elif data.startswith("home:"):
             await state.clear()
-            account_id = self.sessions.cancel_pending(callback.from_user.id, form_data.get("account_id"))
-            if account_id:
-                await self.render_account(chat_id, account_id, self._page(form_data.get("page")), True)
+            await self.render_home(chat_id, self._page(data.partition(":")[2]), True)
+        else:
+            call = parse_account_callback(data)
+            handler = self._account_actions.get(call.action) if call else None
+            if handler is None:
+                await self.render_home(chat_id, 0, True)
             else:
-                await self.render_home(chat_id, self._page(form_data.get("page")), True)
-            return
-        if data.startswith("home:"):
-            await state.clear()
-            parts = self._parse_callback(data, 2)
-            await self.render_home(chat_id, self._page(parts[1]) if parts else 0, True)
-            return
-        if data.startswith("account:"):
-            parts = self._parse_callback(data, 2) or self._parse_callback(data, 3)
-            if not parts:
-                await self.render_home(chat_id, 0, True)
-                return
-            try:
-                account_id = int(parts[1])
-            except ValueError:
-                await self.render_home(chat_id, 0, True)
-                return
-            page = self._page(parts[2]) if len(parts) == 3 else 0
-            await state.clear()
-            await self.render_account(chat_id, account_id, page, True)
-            return
-        if data.startswith("start:"):
-            parts = self._parse_callback(data, 2) or self._parse_callback(data, 3)
-            if parts:
-                await self.start_account(chat_id, callback.from_user.id, int(parts[1]), self._page(parts[2]) if len(parts) == 3 else 0, state)
-            return
-        if data.startswith("guard:"):
-            parts = self._parse_callback(data, 2) or self._parse_callback(data, 3)
-            if parts:
-                await self.prompt_guard(chat_id, int(parts[1]), self._page(parts[2]) if len(parts) == 3 else 0, state)
-            return
-        if data.startswith("stop:"):
-            parts = self._parse_callback(data, 2) or self._parse_callback(data, 3)
-            if parts:
-                await self.stop_account(chat_id, int(parts[1]), self._page(parts[2]) if len(parts) == 3 else 0)
-            return
-        if data.startswith("stats:"):
-            parts = self._parse_callback(data, 2) or self._parse_callback(data, 3)
-            if parts:
-                await self.render_account(chat_id, int(parts[1]), self._page(parts[2]) if len(parts) == 3 else 0, True, detailed=True)
-            return
-        if data.startswith("code:"):
-            parts = self._parse_callback(data, 3)
-            if parts:
-                await state.clear()
-                await self.render_code(chat_id, int(parts[1]), self._page(parts[2]), True)
-            return
-        if data.startswith("edit:"):
-            parts = self._parse_callback(data, 2) or self._parse_callback(data, 3)
-            if parts:
-                await self.show_edit_menu(chat_id, int(parts[1]), self._page(parts[2]) if len(parts) == 3 else 0, state)
-            return
-        if data.startswith("field:"):
-            parts = self._parse_callback(data, 3) or self._parse_callback(data, 4)
-            if parts:
-                await self.begin_edit_field(chat_id, int(parts[1]), parts[2], self._page(parts[3]) if len(parts) == 4 else 0, state)
-            return
-        if data.startswith("clear_custom:"):
-            parts = self._parse_callback(data, 3)
-            if parts:
-                account_id, page = int(parts[1]), self._page(parts[2])
-                if self.sessions.has_live_session(account_id):
-                    await self.render_account(chat_id, account_id, page, True)
-                    return
-                if self.database.get_account(account_id):
-                    self.database.update_account(account_id, "custom_game_name", "")
-                await self.show_edit_menu(chat_id, account_id, page, state)
-            return
-        if data.startswith("clear_secret:"):
-            parts = self._parse_callback(data, 3)
-            if parts:
-                account_id, page = int(parts[1]), self._page(parts[2])
-                if self.sessions.has_live_session(account_id):
-                    await self.render_account(chat_id, account_id, page, True)
-                    return
-                if self.database.get_account(account_id):
-                    self.database.update_account(account_id, "shared_secret", "")
-                await self.show_edit_menu(chat_id, account_id, page, state)
-            return
-        if data.startswith("delete:"):
-            parts = self._parse_callback(data, 2) or self._parse_callback(data, 3)
-            if parts:
-                await self.confirm_delete(chat_id, int(parts[1]), self._page(parts[2]) if len(parts) == 3 else 0)
-            return
-        if data.startswith("confirm_delete:"):
-            parts = self._parse_callback(data, 3)
-            if parts:
-                await self.delete_account(chat_id, int(parts[1]), self._page(parts[2]), state)
-            return
+                await handler(chat_id, call, state)
 
-        await self.render_home(chat_id, 0, True)
+    def _build_account_actions(self) -> Dict[str, AccountAction]:
+        """Buttons that act on one account: ``action:id[:page]`` (``field`` also carries the field name)."""
+        return {
+            "account": self._open_account,
+            "start": lambda chat, call, state: self.start_account(chat, call.account_id, call.page, state),
+            "guard": lambda chat, call, state: self.prompt_guard(chat, call.account_id, call.page, state),
+            "stop": lambda chat, call, state: self.stop_account(chat, call.account_id, call.page),
+            "stats": lambda chat, call, state: self.render_account(chat, call.account_id, call.page, True, detailed=True),
+            "code": self._open_code,
+            "cancel_login": self._cancel_login,
+            "edit": lambda chat, call, state: self.show_edit_menu(chat, call.account_id, call.page, state),
+            "field": lambda chat, call, state: self.begin_edit_field(chat, call.account_id, call.arg, call.page, state),
+            "clear_custom": lambda chat, call, state: self.clear_field(chat, call.account_id, call.page, "custom_game_name", state),
+            "clear_secret": lambda chat, call, state: self.clear_field(chat, call.account_id, call.page, "shared_secret", state),
+            "delete": lambda chat, call, state: self.confirm_delete(chat, call.account_id, call.page),
+            "confirm_delete": lambda chat, call, state: self.delete_account(chat, call.account_id, call.page, state),
+        }
+
+    async def _open_account(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        await state.clear()
+        await self.render_account(chat_id, call.account_id, call.page, True)
+
+    async def _open_code(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        await state.clear()
+        await self.render_code(chat_id, call.account_id, call.page, True)
+
+    async def _cancel_login(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        await state.clear()
+        self.sessions.cancel_pending(call.account_id)
+        await self.render_account(chat_id, call.account_id, call.page, True)
+
+    async def _cancel(self, chat_id: int, state: FSMContext) -> None:
+        """Leave a form; when it belonged to a login that waits for a code, cancel that login too."""
+        data = await state.get_data()
+        await state.clear()
+        page = self._page(data.get("page"))
+        account_id = self.sessions.cancel_pending(data["account_id"]) if data.get("account_id") else None
+        if account_id:
+            await self.render_account(chat_id, account_id, page, True)
+        else:
+            await self.render_home(chat_id, page, True)
+
+    async def _account_is_busy(self, chat_id: int, account_id: int, page: int) -> bool:
+        """An account that is running cannot be edited or deleted: show its card instead."""
+        if not self.sessions.has_live_session(account_id):
+            return False
+        await self.render_account(chat_id, account_id, page, True)
+        return True
+
+    async def clear_field(self, chat_id: int, account_id: int, page: int, field: str, state: FSMContext) -> None:
+        if await self._account_is_busy(chat_id, account_id, page):
+            return
+        if self.database.get_account(account_id):
+            self.database.update_account(account_id, field, "")
+        await self.show_edit_menu(chat_id, account_id, page, state)
 
     async def switch_language(self, chat_id: int) -> None:
         new_language = other_language()
@@ -488,8 +467,7 @@ class BoosterController:
         if account is None:
             await self.render_home(chat_id, page, True)
             return
-        if self.sessions.has_live_session(account_id):
-            await self.render_account(chat_id, account_id, page, True)
+        if await self._account_is_busy(chat_id, account_id, page):
             return
 
         self.ui.stop_live_refresh(chat_id)
@@ -513,8 +491,7 @@ class BoosterController:
         if account is None or field not in prompt_fields:
             await self.render_home(chat_id, page, True)
             return
-        if self.sessions.has_live_session(account_id):
-            await self.render_account(chat_id, account_id, page, True)
+        if await self._account_is_busy(chat_id, account_id, page):
             return
         await state.clear()
         await state.set_state(AccountForm.edit_value)
@@ -543,15 +520,8 @@ class BoosterController:
                 value = parse_game_ids(value)
             if field == "shared_secret":
                 text = await self._download_text(message) if message.document else value
-                body = text.strip().lstrip("\ufeff")
-                if body.startswith("{"):
-                    mafile = parse_mafile(body)
-                    account = self.database.get_account(account_id)
-                    if account is not None and mafile.account_name.casefold() != account.username.casefold():
-                        raise GuardSecretError(t("bot.error.mafile_other_login"))
-                    value = mafile.shared_secret
-                else:
-                    value = extract_shared_secret(text)
+                account = self.database.get_account(account_id)
+                value = resolve_shared_secret(text, account.username if account else None)
             self.database.update_account(account_id, field, value)
             if field in ("password", "username"):
                 self.sessions.forget_account(account_id)
@@ -566,17 +536,17 @@ class BoosterController:
         await state.clear()
         await self.render_account(self._chat_id(message), account_id, page, True)
 
-    async def start_account(self, chat_id: int, user_id: int, account_id: int, page: int, state: FSMContext) -> None:
+    async def start_account(self, chat_id: int, account_id: int, page: int, state: FSMContext) -> None:
         account = self.database.get_account(account_id)
         if account is None:
             await self.render_home(chat_id, 0, True)
             return
         await state.clear()
-        self.sessions.start(account, user_id)
+        self.sessions.start(account)
         await self.render_account(chat_id, account_id, page, True)
-        await self._wait_for_login(chat_id, account_id, user_id, page, state)
+        await self._wait_for_login(chat_id, account_id, page, state)
 
-    async def _wait_for_login(self, chat_id: int, account_id: int, user_id: int, page: int, state: FSMContext) -> None:
+    async def _wait_for_login(self, chat_id: int, account_id: int, page: int, state: FSMContext) -> None:
         for _ in range(12):
             if not self.ui.is_current_screen(chat_id):
                 return
@@ -614,7 +584,7 @@ class BoosterController:
             )
             return
 
-        snapshot = self.sessions.submit_guard_code(message.from_user.id, code, data.get("account_id"))
+        snapshot = self.sessions.submit_guard_code(code, data.get("account_id"))
         if snapshot is None:
             await state.clear()
             if data.get("account_id"):
@@ -628,14 +598,11 @@ class BoosterController:
             t("bot.guard.checking"),
             form_keyboard(),
         )
-        await self._wait_for_login(self._chat_id(message), snapshot.account_id, message.from_user.id, self._page(data.get("page")), state)
+        await self._wait_for_login(self._chat_id(message), snapshot.account_id, self._page(data.get("page")), state)
 
     async def stop_account(self, chat_id: int, account_id: int, page: int) -> None:
         loop = asyncio.get_running_loop()
-        stopped = await loop.run_in_executor(None, self.sessions.stop, account_id)
-        if not stopped:
-            await self.render_account(chat_id, account_id, page, True)
-            return
+        await loop.run_in_executor(None, self.sessions.stop, account_id)
         await self.render_account(chat_id, account_id, page, True)
 
     async def confirm_delete(self, chat_id: int, account_id: int, page: int) -> None:
@@ -643,16 +610,14 @@ class BoosterController:
         if account is None:
             await self.render_home(chat_id, page, True)
             return
-        if self.sessions.has_live_session(account_id):
-            await self.render_account(chat_id, account_id, page, True)
+        if await self._account_is_busy(chat_id, account_id, page):
             return
         self.ui.stop_live_refresh(chat_id)
         text = t("bot.delete.confirm", title=html.escape(account.title))
         await self.ui.show_for_chat(chat_id, text, delete_keyboard(account_id, page))
 
     async def delete_account(self, chat_id: int, account_id: int, page: int, state: FSMContext) -> None:
-        if self.sessions.has_live_session(account_id):
-            await self.render_account(chat_id, account_id, page, True)
+        if await self._account_is_busy(chat_id, account_id, page):
             return
         self.database.delete_account(account_id)
         self.sessions.forget_account(account_id)

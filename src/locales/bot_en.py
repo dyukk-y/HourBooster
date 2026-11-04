@@ -123,7 +123,6 @@ MESSAGES = {
     "bot.edit.field": "<b>✏️ {title}</b>\n\n{prompt}",
     "bot.edit.error": "⚠️ {error}\n\nSend the value again or cancel.",
     "bot.error.custom_game_empty": "Enter a name or use the \"Remove custom game\" button in the settings.",
-    "bot.error.mafile_other_login": "This maFile belongs to a different Steam login, check the file.",
     "bot.error.file_too_large": "The file is too large for a maFile (64 KB maximum).",
     "bot.error.download_failed": "Could not download the file from Telegram. Please try again.",
     # Steam Guard code entry
