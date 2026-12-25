@@ -1,16 +1,16 @@
-"""Web side of the account: access token, owned games and remaining trading card drops.
+"""Access token and owned games over the signed-in Steam connection; card drops from the community site.
 
-Blocking ``requests`` calls: run them outside the thread that holds the connected Steam client.
+Steam refuses to make web tokens for a client refresh token over plain HTTPS, so that goes through the CM.
 """
 
 import re
-from typing import Dict, Tuple
+from typing import Dict
 
 import requests
 
-API = "https://api.steampowered.com/"
 COMMUNITY = "https://steamcommunity.com/"
 MAX_BADGE_PAGES = 50
+TIMEOUT = 20
 _ROW = re.compile(r'class="badge_row[ "]')
 _GAME = re.compile(r"/gamecards/(\d+)")
 _DROPS = re.compile(r"(\d+)\s+card drops?\s+remaining")
@@ -20,22 +20,26 @@ class LibraryError(Exception):
     """Steam did not give the data; the message never carries tokens or URLs."""
 
 
-def access_token(http: requests.Session, steam_id: int, refresh_token: str) -> str:
-    response = http.post(API + "IAuthenticationService/GenerateAccessTokenForApp/v1/",
-                         data={"refresh_token": refresh_token, "steamid": str(steam_id)}, timeout=20)
-    response.raise_for_status()
-    token = response.json().get("response", {}).get("access_token")
+def _ask(client, method: str, params: dict):
+    answer = client.send_um_and_wait(method, params, timeout=TIMEOUT)
+    if answer is None or answer.header.eresult != 1:
+        raise LibraryError("{0}: {1}".format(method, "no answer" if answer is None else answer.header.eresult))
+    return answer.body
+
+
+def access_token(client, steam_id: int, refresh_token: str) -> str:
+    """A web access token. Runs in the client's own gevent thread."""
+    token = _ask(client, "Authentication.GenerateAccessTokenForApp#1",
+                 {"refresh_token": refresh_token, "steamid": steam_id}).access_token
     if not token:
         raise LibraryError("no access token")
     return token
 
 
-def _owned(http: requests.Session, steam_id: int, token: str) -> Dict[int, int]:
-    response = http.get(API + "IPlayerService/GetOwnedGames/v1/", params={
-        "access_token": token, "steamid": str(steam_id), "include_played_free_games": 1}, timeout=30)
-    response.raise_for_status()
-    return {int(game["appid"]): int(game.get("playtime_forever", 0))
-            for game in response.json()["response"].get("games", [])}
+def owned_games(client, steam_id: int) -> Dict[int, int]:
+    """App ID -> minutes played. Runs in the client's own gevent thread."""
+    body = _ask(client, "Player.GetOwnedGames#1", {"steamid": steam_id, "include_played_free_games": True})
+    return {int(game.appid): int(game.playtime_forever) for game in body.games}
 
 
 def parse_badges(page: str) -> Dict[int, int]:
@@ -48,7 +52,7 @@ def parse_badges(page: str) -> Dict[int, int]:
     return drops
 
 
-def _drops(http: requests.Session, steam_id: int, token: str) -> Dict[int, int]:
+def _read_badges(http: requests.Session, steam_id: int, token: str) -> Dict[int, int]:
     http.cookies.set("steamLoginSecure", "{0}%7C%7C{1}".format(steam_id, token), domain="steamcommunity.com")
     drops, page, pages = {}, 1, 1
     while page <= min(pages, MAX_BADGE_PAGES):
@@ -64,22 +68,10 @@ def _drops(http: requests.Session, steam_id: int, token: str) -> Dict[int, int]:
     return drops
 
 
-def _call(function, steam_id: int, refresh_token: str):
+def card_drops(steam_id: int, token: str) -> Dict[int, int]:
+    """App ID -> drops left. Blocking ``requests``: run it outside the Steam client's thread."""
     try:
         with requests.Session() as http:
-            return function(http, steam_id, access_token(http, steam_id, refresh_token))
+            return _read_badges(http, steam_id, token)
     except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as error:
         raise LibraryError(type(error).__name__) from None
-
-
-def owned_games(steam_id: int, refresh_token: str) -> Dict[int, int]:
-    """App ID -> minutes played."""
-    return _call(_owned, steam_id, refresh_token)
-
-
-def card_drops(steam_id: int, refresh_token: str) -> Dict[int, Tuple[int, int]]:
-    """App ID -> (drops left, minutes played), only games that still have drops."""
-    def both(http, steam, token):
-        drops, played = _drops(http, steam, token), _owned(http, steam, token)
-        return {app_id: (left, played.get(app_id, 0)) for app_id, left in drops.items()}
-    return _call(both, steam_id, refresh_token)

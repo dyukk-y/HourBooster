@@ -17,8 +17,9 @@ SCHEMA = vdf.binary_dumps({"10": {"stats": {
 
 class PureTests(unittest.TestCase):
     def test_plan_skips_unlocked_and_protected(self):
-        self.assertEqual(achievements.plan(SCHEMA, 10, {1: 1}), ({1: 5}, 1, 1))
-        self.assertEqual(achievements.plan(SCHEMA, 10, {1: 5}), ({}, 0, 1))
+        self.assertEqual(achievements.plan(SCHEMA, 10, {}), ({1: 1}, 1, 1, 1))  # one at a time
+        self.assertEqual(achievements.plan(SCHEMA, 10, {1: 1}), ({1: 5}, 1, 1, 0))
+        self.assertEqual(achievements.plan(SCHEMA, 10, {1: 5}), ({}, 0, 1, 0))
 
     def test_badges_page(self):
         page = ('<div class="badge_row is_link"><a href="/profiles/1/gamecards/440/"></a>'
@@ -45,14 +46,18 @@ class JobTests(ManagerCase):
                 gevent.sleep(min(seconds, 0.005))
 
         for patch in (mock.patch.object(steam_manager, "TokenSteamClient", Yielding),
-                      mock.patch.object(jobs, "ACHIEVEMENT_PAUSE", 0.0),
+                      mock.patch.object(jobs, "SCAN_PAUSE", 0.0),
+                      mock.patch.object(jobs, "FIRST_UNLOCK", (0.05, 0.05)),
+                      mock.patch.object(jobs, "NEXT_UNLOCK", (0.05, 0.05)),
                       mock.patch.object(jobs, "CARD_CHECK_SECONDS", 0.1)):
             patch.start()
             self.addCleanup(patch.stop)
 
     def test_cards_replace_the_game_list_until_they_drop(self):
-        drops = [{440: (1, 500)}]
-        with mock.patch.object(library, "card_drops", lambda *a: drops[0]):
+        drops = [{440: 1}]
+        with mock.patch.object(library, "access_token", lambda *a: "web"), \
+                mock.patch.object(library, "owned_games", lambda *a: {440: 500}), \
+                mock.patch.object(library, "card_drops", lambda *a: drops[0]):
             self.manager.set_farm_cards(self.account.id, True)
             self.account = self.database.get_account(self.account.id)
             self.start()
@@ -64,22 +69,36 @@ class JobTests(ManagerCase):
             self.wait_for(lambda: client.played == [730, 570], "usual games")
         self.assertFalse(self.database.get_account(self.account.id).farm_cards)
 
-    def test_unlocks_every_owned_game_and_reports(self):
-        visited = []
+    def test_unlocks_one_at_a_time_while_the_game_runs(self):
+        locked = {10: 0, 20: 2}
+        unlocked_while_running = []
 
-        def unlock(client, steam_id, app_id):
-            visited.append(app_id)
-            return 2, 1
+        def unlock(client, steam_id, app_id, limit):
+            if limit:
+                unlocked_while_running.append(client.played[0] == app_id)
+                locked[app_id] -= 1
+            return limit, 0, locked[app_id]
 
         with mock.patch.object(library, "owned_games", lambda *a: {20: 0, 10: 5}), \
-                mock.patch.object(achievements, "unlock_all", unlock):
+                mock.patch.object(achievements, "unlock", unlock):
             self.assertFalse(self.manager.start_achievements(self.account.id))
             self.start()
             self.wait_status(SessionStatus.ACTIVE)
             self.assertTrue(self.manager.start_achievements(self.account.id))
+            self.assertEqual(self.database.get_account(self.account.id).achievement_job, "all")
             self.wait_for(lambda: self.manager.get_snapshot(self.account.id).achievements is None, "job end")
-        self.assertEqual(visited, [10, 20])
-        self.assertIn("4", self.drain_alerts()[-1][2])
+            client = self.world.clients[0]
+            self.wait_for(lambda: client.played == [730, 570], "usual games")
+        self.assertEqual(unlocked_while_running, [True, True])
+        self.assertEqual(self.database.get_account(self.account.id).achievement_job, "")
+
+    def test_job_is_carried_over_to_the_next_start(self):
+        self.database.set_achievement_job(self.account.id, "730")
+        self.account = self.database.get_account(self.account.id)
+        with mock.patch.object(achievements, "unlock", lambda *a: (0, 0, 0)):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            self.wait_for(lambda: not self.database.get_account(self.account.id).achievement_job, "job end")
 
 
 if __name__ == "__main__":

@@ -13,13 +13,14 @@ from gevent import socket
 from gevent.server import StreamServer
 from gevent.ssl import SSLContext
 from steam.core.msg import MsgProto
+from steam.core.msg.unified import get_um
 from steam.enums import EPersonaState, EResult
 from steam.enums.emsg import EMsg
 from steam.utils.proto import set_proto_bit
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, BytesMessage, Request
 
-from src.steam import achievements, auth, websocket
+from src.steam import achievements, auth, library, websocket
 from src.steam.websocket import WebSocketConnection, client_context
 
 
@@ -47,6 +48,20 @@ class WebSocketLogonTests(unittest.TestCase):
                             reply.body.heartbeat_seconds = 9
                             reply.header.steamid = 76561197960287930
                             tls.sendall(protocol.send(BytesMessage(data=reply.serialize())))
+                        elif emsg == EMsg.ServiceMethodCallFromClient:
+                            asked = MsgProto(emsg, bytes(event.data), parse=False)
+                            name = asked.header.target_job_name
+                            reply = MsgProto(EMsg.ServiceMethodResponse)
+                            reply.header.target_job_name = name
+                            reply.header.jobid_target = asked.header.jobid_source
+                            reply.header.eresult = 1
+                            reply.body = get_um(name, response=True)()
+                            if name.startswith("Authentication."):
+                                reply.body.access_token = "web-token"
+                            else:
+                                game = reply.body.games.add()
+                                game.appid, game.playtime_forever = 440, 30
+                            tls.sendall(protocol.send(BytesMessage(data=reply.serialize())))
                         elif emsg in (EMsg.ClientGetUserStats, EMsg.ClientStoreUserStats2):
                             asked = MsgProto(emsg, bytes(event.data))
                             get = emsg == EMsg.ClientGetUserStats
@@ -72,7 +87,9 @@ class WebSocketLogonTests(unittest.TestCase):
                     client.set_played_games(list(range(1, 41)), "My game")
                     client.change_status(persona_state=EPersonaState.Online)
                     client.sleep(0.3)
-                    outcome["achievements"] = achievements.unlock_all(client, 76561197960287930, 10)
+                    outcome["achievements"] = achievements.unlock(client, 76561197960287930, 10)
+                    outcome["web"] = library.access_token(client, 76561197960287930, "refresh")
+                    outcome["owned"] = library.owned_games(client, 76561197960287930)
                     outcome["logged_on"] = client.logged_on
                     client.disconnect()
             finally:
@@ -87,7 +104,8 @@ class WebSocketLogonTests(unittest.TestCase):
         thread.start()
         thread.join(20)
 
-        self.assertEqual(outcome, {"result": EResult.OK, "logged_on": True, "achievements": (2, 0)})
+        self.assertEqual(outcome, {"result": EResult.OK, "logged_on": True, "achievements": (1, 0, 1),
+                                   "web": "web-token", "owned": {440: 30}})
         messages = dict(received)
         self.assertIn(EMsg.ClientLogon, messages)
         self.assertTrue(MsgProto(EMsg.ClientLogon, messages[EMsg.ClientLogon]).body.should_remember_password)

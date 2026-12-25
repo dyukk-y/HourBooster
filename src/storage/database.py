@@ -38,6 +38,7 @@ class Account:
     others_percent: int = 50  # share of the time the other games run when there is a priority
     online: bool = False  # show the account to friends as online
     farm_cards: bool = False
+    achievement_job: str = ""  # "all" or App IDs while achievements are being unlocked
 
 
 @dataclass(frozen=True)
@@ -117,7 +118,8 @@ class Database:
                 priority_game INTEGER NOT NULL DEFAULT 0,
                 others_percent INTEGER NOT NULL DEFAULT 50,
                 online INTEGER NOT NULL DEFAULT 0,
-                farm_cards INTEGER NOT NULL DEFAULT 0
+                farm_cards INTEGER NOT NULL DEFAULT 0,
+                achievement_job TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS boost_sessions (
@@ -175,6 +177,8 @@ class Database:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN online INTEGER NOT NULL DEFAULT 0")
         if "farm_cards" not in columns:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN farm_cards INTEGER NOT NULL DEFAULT 0")
+        if "achievement_job" not in columns:
+            self._connection.execute("ALTER TABLE accounts ADD COLUMN achievement_job TEXT NOT NULL DEFAULT ''")
         self._connection.commit()
 
     @property
@@ -287,6 +291,7 @@ class Database:
             others_percent=int(row["others_percent"]),
             online=bool(row["online"]),
             farm_cards=bool(row["farm_cards"]),
+            achievement_job=str(row["achievement_job"]),
         )
 
     @staticmethod
@@ -356,6 +361,10 @@ class Database:
     def set_farm_cards(self, account_id: int, enabled: bool) -> None:
         with self._lock, self._connection:
             self._connection.execute("UPDATE accounts SET farm_cards = ? WHERE id = ?", (int(enabled), int(account_id)))
+
+    def set_achievement_job(self, account_id: int, value: str) -> None:
+        with self._lock, self._connection:
+            self._connection.execute("UPDATE accounts SET achievement_job = ? WHERE id = ?", (value, int(account_id)))
 
     def add_game_seconds(self, account_id: int, app_ids: Sequence[int], seconds: float) -> None:
         with self._lock, self._connection:

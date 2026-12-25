@@ -281,6 +281,9 @@ class SteamSessionManager:
             if phase >= ROTATION_SECONDS * account.others_percent / 100:
                 others = ()
             games = (account.priority_game,) + others
+        if session.job is not None and session.job.playing:  # run the game whose achievements are due
+            playing = session.job.playing
+            games = (playing,) + tuple(game for game in games if game != playing)
         limit = MAX_GAMES - (1 if account.custom_game_name else 0)
         return games[:limit], account.custom_game_name
 
@@ -352,6 +355,9 @@ class SteamSessionManager:
             # Starting by hand is the owner's wish to keep it running, also after a restart of the bot.
             self._database.set_autostart(account.id, True)
             session = Session(account=account, status=SessionStatus.CONNECTING, background=background)
+            if account.achievement_job:  # carry on after a stop or a restart of the bot
+                session.job = AchievementJob(None if account.achievement_job == "all" else
+                                             [int(app_id) for app_id in account.achievement_job.split(",")])
             self._sessions[account.id] = session
             self._launch(session)
             return session.snapshot()
@@ -545,18 +551,20 @@ class SteamSessionManager:
         if token is None or session.cancelled.is_set():
             return
         if session.account.farm_cards and session.status == SessionStatus.ACTIVE:
-            outcome = session.farm.step(token.steam_id, token.token)
+            outcome = session.farm.step(client, token.steam_id, token.token)
             if outcome == "done":
                 self._database.set_farm_cards(session.account.id, False)
                 session.account = self._database.get_account(session.account.id)
                 self._notify(session, t("steam.alert.cards_done"), "ok")
             elif outcome == "failed":
                 self._notify(session, t("steam.alert.cards_failed"))
-        if session.job is not None:
-            outcome = session.job.step(client, token.steam_id, token.token)
+        if session.job is not None and session.status == SessionStatus.ACTIVE:
+            farming = session.farm.games() if session.account.farm_cards else ()
+            outcome = session.job.step(client, token.steam_id, farming)
             if outcome:
                 done, total, unlocked, protected, failed = session.job.progress()
                 session.job = None
+                self._database.set_achievement_job(session.account.id, "")
                 self._notify(session, t("steam.alert.achievements_" + outcome, done=done, total=total,
                                         unlocked=unlocked, protected=protected, failed=failed),
                              "ok" if outcome == "done" else "warning")
@@ -569,10 +577,13 @@ class SteamSessionManager:
                     or session.status not in (SessionStatus.ACTIVE, SessionStatus.PAUSED)):
                 return False
             session.job = AchievementJob(app_ids)
+            self._database.set_achievement_job(
+                int(account_id), ",".join(str(app_id) for app_id in app_ids) if app_ids else "all")
             return True
 
     def stop_achievements(self, account_id: int) -> None:
         with self._lock:
+            self._database.set_achievement_job(int(account_id), "")
             session = self._sessions.get(int(account_id))
             if session is not None:
                 session.job = None

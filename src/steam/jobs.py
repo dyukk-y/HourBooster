@@ -1,6 +1,7 @@
 """Card farming and achievement unlocking, advanced step by step from the session's hold loop."""
 
 import logging
+import random
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional
@@ -13,7 +14,9 @@ logger = logging.getLogger(__name__)
 
 CARD_CHECK_SECONDS = 600.0
 RETRY_SECONDS = 300.0
-ACHIEVEMENT_PAUSE = 5.0      # between games
+SCAN_PAUSE = 3.0             # between games that have nothing to unlock
+FIRST_UNLOCK = (300.0, 1200.0)   # play a game this long before its first achievement
+NEXT_UNLOCK = (1200.0, 3600.0)   # then one achievement every so often
 ACHIEVEMENT_FAILURES = 5     # in a row: something is wrong, stop
 CARD_WARMUP_MINUTES = 120    # accounts with restricted drops get none before this
 MAX_AT_ONCE = 32
@@ -21,14 +24,36 @@ MAX_AT_ONCE = 32
 web = ThreadPoolExecutor(max_workers=2, thread_name_prefix="steam-web")
 
 
+def _quietly(function, *args):
+    """Run in a greenlet; the outcome is the result or the exception, never a printed traceback."""
+    try:
+        return function(*args), None
+    except Exception as error:
+        return None, error
+
+
+class _Call:
+    """One request over the Steam connection, running as a greenlet of the client's thread."""
+
+    def __init__(self, client, function, *args) -> None:
+        self.client = client
+        self.task = gevent.spawn(_quietly, function, client, *args)
+
+
+def _card_access(client, steam_id: int, refresh_token: str):
+    return library.access_token(client, steam_id, refresh_token), library.owned_games(client, steam_id)
+
+
 class CardFarm:
     """Which games to run to collect the remaining card drops."""
 
     def __init__(self) -> None:
         self.drops: Optional[dict] = None  # App ID -> (left, minutes played)
-        self.future = None
         self.next_check = 0.0
         self.failing = False
+        self._call: Optional[_Call] = None
+        self._future = None
+        self._played: dict = {}
 
     def games(self) -> tuple:
         """Games past the warm-up one at a time; the rest all together until they get there."""
@@ -43,88 +68,122 @@ class CardFarm:
         """(cards, games) still to drop."""
         return (sum(left for left, _ in self.drops.values()), len(self.drops)) if self.drops else (0, 0)
 
-    def step(self, steam_id: int, token: str) -> Optional[str]:
+    def step(self, client, steam_id: int, refresh_token: str) -> Optional[str]:
         """"done", "failed" (first failure in a row) or None."""
         now = time.monotonic()
-        if self.future is None:
-            if now >= self.next_check:
-                self.future = web.submit(library.card_drops, steam_id, token)
+        if self._future is None:
+            if self._call is None or self._call.client is not client:
+                if now >= self.next_check:
+                    self._call = _Call(client, _card_access, steam_id, refresh_token)
+                return None
+            if not self._call.task.ready():
+                return None
+            result, error = self._call.task.value
+            self._call = None
+            if error is not None:
+                return self._failed(error)
+            token, self._played = result
+            self._future = web.submit(library.card_drops, steam_id, token)
             return None
-        if not self.future.done():
+        if not self._future.done():
             return None
-        future, self.future = self.future, None
+        future, self._future = self._future, None
         try:
-            self.drops = future.result()
+            drops = future.result()
         except library.LibraryError as error:
-            logger.warning("Could not read card drops: %s", error)
-            self.next_check = now + RETRY_SECONDS
-            first, self.failing = not self.failing, True
-            return "failed" if first else None
+            return self._failed(error)
+        self.drops = {app: (left, self._played.get(app, 0)) for app, left in drops.items()}
         self.failing = False
         self.next_check = now + CARD_CHECK_SECONDS
         return None if self.drops else "done"
 
+    def _failed(self, error: Exception) -> Optional[str]:
+        logger.warning("Could not read card drops: %s",
+                       error if isinstance(error, library.LibraryError) else type(error).__name__)
+        self.next_check = time.monotonic() + RETRY_SECONDS
+        first, self.failing = not self.failing, True
+        return "failed" if first else None
+
 
 class AchievementJob:
-    """Unlock achievements game by game; survives reconnects, not a stop of the account."""
+    """Unlock achievements one at a time while the game is running; survives reconnects."""
 
     def __init__(self, app_ids: Optional[List[int]] = None) -> None:
         self.queue: Optional[List[int]] = list(app_ids) if app_ids else None  # None: every owned game
         self.total = len(self.queue or ())
         self.done = self.unlocked = self.protected = self.failed = 0
+        self.playing = 0  # the App ID that should be running now
         self._failures = 0
-        self._future = None
-        self._task = None
+        self._call: Optional[_Call] = None
+        self._app = 0
         self._next = 0.0
 
     def progress(self) -> tuple:
         return self.done, self.total, self.unlocked, self.protected, self.failed
 
-    def step(self, client, steam_id: int, token: str) -> Optional[str]:
-        """"done", "failed" (gave up) or None."""
+    def step(self, client, steam_id: int, farming: tuple = ()) -> Optional[str]:
+        """"done", "failed" (gave up) or None. While cards are farmed, only the farmed games are touched."""
+        if self._call is not None and self._call.client is not client:
+            self._call = None  # reconnected: ask again
+        if self._call is not None:
+            if not self._call.task.ready():
+                return None
+            (result, error), self._call = self._call.task.value, None
+            return self._finished(result, error)
         if self.queue is None:
-            if self._future is None:
-                self._future = web.submit(library.owned_games, steam_id, token)
-            if not self._future.done():
-                return None
-            try:
-                self.queue = sorted(self._future.result())
-            except library.LibraryError as error:
-                logger.warning("Could not list owned games: %s", error)
-                return "failed"
-            self.total = len(self.queue)
-        if self._task is not None:
-            task_client, task = self._task
-            if task_client is not client:  # reconnected: try the game again
-                self._task = None
-                return None
-            if not task.ready():
-                return None
-            self._task = None
-            outcome = task.value
-            self.queue.pop(0)
-            self.done += 1
-            if outcome is None:
-                self.failed += 1
-                self._failures += 1
-                if self._failures >= ACHIEVEMENT_FAILURES:
-                    return "failed"
-            else:
-                self._failures = 0
-                self.unlocked += outcome[0]
-                self.protected += outcome[1]
-            self._next = time.monotonic() + ACHIEVEMENT_PAUSE
+            self._call = _Call(client, library.owned_games, steam_id)
             return None
         if not self.queue:
             return "done"
-        if time.monotonic() >= self._next:
-            self._task = (client, gevent.spawn(self._unlock, client, steam_id, self.queue[0]))
+        if farming and self.playing not in farming:
+            self.playing = 0
+        now = time.monotonic()
+        if now < self._next:
+            return None
+        if self.playing:
+            self._app = self.playing
+            self._call = _Call(client, achievements.unlock, steam_id, self._app, 1)
+        else:
+            candidates = [app for app in farming if app in self.queue] if farming else self.queue
+            if candidates:
+                self._app = candidates[0]
+                self._call = _Call(client, achievements.unlock, steam_id, self._app, 0)
         return None
 
-    @staticmethod
-    def _unlock(client, steam_id: int, app_id: int):
-        try:
-            return achievements.unlock_all(client, steam_id, app_id)
-        except Exception as error:
-            logger.warning("Achievements of app %s failed: %s", app_id, type(error).__name__)
+    def _finished(self, result, error) -> Optional[str]:
+        if self.queue is None:
+            if error is not None:
+                logger.warning("Could not list owned games: %s", type(error).__name__)
+                return "failed"
+            self.queue = sorted(result)
+            self.total = len(self.queue)
             return None
+        now = time.monotonic()
+        if error is not None:
+            logger.warning("Achievements of app %s failed: %s", self._app, type(error).__name__)
+            self.failed += 1
+            self._failures += 1
+            self._finish_game(0, now + SCAN_PAUSE)
+            return "failed" if self._failures >= ACHIEVEMENT_FAILURES else None
+        self._failures = 0
+        unlocked, protected, left = result
+        self.unlocked += unlocked
+        if not self.playing:
+            if left:  # start the game and give it some time first
+                self.playing = self._app
+                self._next = now + random.uniform(*FIRST_UNLOCK)
+            else:
+                self._finish_game(protected, now + SCAN_PAUSE)
+        elif unlocked and left:
+            self._next = now + random.uniform(*NEXT_UNLOCK)
+        else:  # finished, or Steam refused: either way move on
+            self._finish_game(protected, now + random.uniform(*FIRST_UNLOCK))
+        return None
+
+    def _finish_game(self, protected: int, next_at: float) -> None:
+        if self._app in self.queue:
+            self.queue.remove(self._app)
+        self.done += 1
+        self.protected += protected
+        self.playing = 0
+        self._next = next_at
