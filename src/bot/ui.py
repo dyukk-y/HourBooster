@@ -174,7 +174,8 @@ def account_text(account: Account, stats: AccountStats, snapshot: SessionSnapsho
 
     if account.farm_cards:
         cards, games = snapshot.cards_left
-        text += (t("bot.cards.left", cards=cards, games=games) if cards else t("bot.cards.waiting")) + "\n"
+        text += (t("bot.cards.left", cards=cards, games=games, now=t(
+            "bot.cards.now_cards" if snapshot.cards_now else "bot.cards.now_hours")) if cards else t("bot.cards.waiting")) + "\n"
     if snapshot.achievements:
         text += achievements_line(snapshot.achievements) + "\n"
 

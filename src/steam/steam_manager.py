@@ -270,10 +270,15 @@ class SteamSessionManager:
 
     @staticmethod
     def _games_now(session: Session) -> tuple:
-        """What Steam should be told right now: the priority game first, the rest only for their share."""
+        """What Steam should be told right now.
+
+        A game whose cards are due runs alone for one half of the time. Otherwise: the game whose achievements
+        are due, the owner's games (the priority one always, the rest for their share) and games warming up.
+        """
         account = session.account
-        if account.farm_cards and session.farm.games():
-            return session.farm.games(), ""
+        solo = session.farm.solo() if account.farm_cards else 0
+        if solo and (time.monotonic() - session.games_since) % (2 * ROTATION_SECONDS) < ROTATION_SECONDS:
+            return (solo,), ""
         games = tuple(account.games)
         if account.priority_game in games:
             phase = (time.monotonic() - session.games_since) % ROTATION_SECONDS
@@ -284,6 +289,9 @@ class SteamSessionManager:
         if session.job is not None and session.job.playing:  # run the game whose achievements are due
             playing = session.job.playing
             games = (playing,) + tuple(game for game in games if game != playing)
+        if account.farm_cards:
+            room = MAX_GAMES // 2  # a long list of the owner must not push every warming game out
+            games = tuple(dict.fromkeys(games[:room] + session.farm.warming() + games[room:]))
         limit = MAX_GAMES - (1 if account.custom_game_name else 0)
         return games[:limit], account.custom_game_name
 
@@ -558,9 +566,10 @@ class SteamSessionManager:
                 self._notify(session, t("steam.alert.cards_done"), "ok")
             elif outcome == "failed":
                 self._notify(session, t("steam.alert.cards_failed"))
-        if session.job is not None and session.status == SessionStatus.ACTIVE:
-            farming = session.farm.games() if session.account.farm_cards else ()
-            outcome = session.job.step(client, token.steam_id, farming)
+        if session.job is not None and session.status == SessionStatus.PAUSED:
+            session.job.idle()
+        elif session.job is not None and session.status == SessionStatus.ACTIVE:
+            outcome = session.job.step(client, token.steam_id, session.sent_games[0] if session.sent_games else ())
             if outcome:
                 done, total, unlocked, protected, failed = session.job.progress()
                 session.job = None

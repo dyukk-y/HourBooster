@@ -48,6 +48,7 @@ class SessionSnapshot:
     down_since: Optional[float] = None
     retry_at: Optional[float] = None
     cards_left: tuple = (0, 0)  # (cards, games) while farming
+    cards_now: bool = False  # a card game is running alone at the moment
     achievements: Optional[tuple] = None  # (done, total, unlocked, protected, failed) while unlocking
 
 
@@ -100,6 +101,8 @@ class Session:
             guard_type=self.guard_type,
             boost_recorded=self.boost_recorded,
             cards_left=self.farm.left() if self.account.farm_cards else (0, 0),
+            cards_now=bool(self.account.farm_cards and self.farm.solo()
+                           and self.sent_games and self.sent_games[0] == (self.farm.solo(),)),
             achievements=self.job.progress() if self.job else None,
             reconnect_attempt=self.reconnect_attempt,
             down_since=self.down_since,

@@ -18,8 +18,7 @@ SCAN_PAUSE = 3.0             # between games that have nothing to unlock
 FIRST_UNLOCK = (300.0, 1200.0)   # play a game this long before its first achievement
 NEXT_UNLOCK = (1200.0, 3600.0)   # then one achievement every so often
 ACHIEVEMENT_FAILURES = 5     # in a row: something is wrong, stop
-CARD_WARMUP_MINUTES = 120    # accounts with restricted drops get none before this
-MAX_AT_ONCE = 32
+CARD_WARMUP_MINUTES = 180    # accounts with restricted drops get none before this
 
 web = ThreadPoolExecutor(max_workers=2, thread_name_prefix="steam-web")
 
@@ -55,14 +54,15 @@ class CardFarm:
         self._future = None
         self._played: dict = {}
 
-    def games(self) -> tuple:
-        """Games past the warm-up one at a time; the rest all together until they get there."""
-        if not self.drops:
-            return ()
-        ripe = [app for app, (_, minutes) in self.drops.items() if minutes >= CARD_WARMUP_MINUTES]
-        if ripe:
-            return (max(ripe, key=lambda app: (self.drops[app][1], -app)),)
-        return tuple(sorted(self.drops, key=lambda app: -self.drops[app][1])[:MAX_AT_ONCE])
+    def solo(self) -> int:
+        """The game whose cards are due: it must run alone, with several games almost nothing drops."""
+        ripe = [app for app, (_, minutes) in (self.drops or {}).items() if minutes >= CARD_WARMUP_MINUTES]
+        return max(ripe, key=lambda app: (self.drops[app][1], -app)) if ripe else 0
+
+    def warming(self) -> tuple:
+        """Games that need more playtime first; any number of them may run together."""
+        cold = [app for app, (_, minutes) in (self.drops or {}).items() if minutes < CARD_WARMUP_MINUTES]
+        return tuple(sorted(cold, key=lambda app: -self.drops[app][1]))
 
     def left(self) -> tuple:
         """(cards, games) still to drop."""
@@ -121,8 +121,13 @@ class AchievementJob:
     def progress(self) -> tuple:
         return self.done, self.total, self.unlocked, self.protected, self.failed
 
-    def step(self, client, steam_id: int, farming: tuple = ()) -> Optional[str]:
-        """"done", "failed" (gave up) or None. While cards are farmed, only the farmed games are touched."""
+    def idle(self) -> None:
+        """The game is not running now: once it is back it must run a while before the next achievement."""
+        if self.playing:
+            self._next = max(self._next, time.monotonic() + FIRST_UNLOCK[0])
+
+    def step(self, client, steam_id: int, running: tuple = ()) -> Optional[str]:
+        """"done", "failed" (gave up) or None. ``running`` is what Steam was told is being played."""
         if self._call is not None and self._call.client is not client:
             self._call = None  # reconnected: ask again
         if self._call is not None:
@@ -135,19 +140,11 @@ class AchievementJob:
             return None
         if not self.queue:
             return "done"
-        if farming and self.playing not in farming:
-            self.playing = 0
-        now = time.monotonic()
-        if now < self._next:
-            return None
-        if self.playing:
-            self._app = self.playing
-            self._call = _Call(client, achievements.unlock, steam_id, self._app, 1)
-        else:
-            candidates = [app for app in farming if app in self.queue] if farming else self.queue
-            if candidates:
-                self._app = candidates[0]
-                self._call = _Call(client, achievements.unlock, steam_id, self._app, 0)
+        if self.playing and self.playing not in running:
+            self.idle()
+        if time.monotonic() >= self._next:
+            self._app = self.playing or self.queue[0]
+            self._call = _Call(client, achievements.unlock, steam_id, self._app, 1 if self.playing else 0)
         return None
 
     def _finished(self, result, error) -> Optional[str]:
