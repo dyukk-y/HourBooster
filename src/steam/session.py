@@ -96,11 +96,12 @@ class Session:
         )
 
 
-@dataclass(frozen=True)
+@dataclass
 class StoredToken:
     fingerprint: str
     token: str = field(repr=False)
     steam_id: int
+    access_token: Optional[str] = field(default=None, repr=False)
 
 
 class Stop(Exception):
