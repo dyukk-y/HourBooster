@@ -8,6 +8,7 @@ from typing import List, Optional
 
 from ..storage import Account
 from .auth import TokenSteamClient
+from .jobs import AchievementJob, CardFarm
 
 
 class SessionStatus:
@@ -46,6 +47,8 @@ class SessionSnapshot:
     reconnect_attempt: int = 0
     down_since: Optional[float] = None
     retry_at: Optional[float] = None
+    cards_left: tuple = (0, 0)  # (cards, games) while farming
+    achievements: Optional[tuple] = None  # (done, total, unlocked, protected, failed) while unlocking
 
 
 @dataclass
@@ -81,6 +84,8 @@ class Session:
     pending_alerted: bool = False
     credential_auths: List[float] = field(default_factory=list)
     codes: queue.Queue = field(default_factory=queue.Queue)  # (code, is_auto)
+    farm: CardFarm = field(default_factory=CardFarm)
+    job: Optional[AchievementJob] = None
 
     @property
     def interactive(self) -> bool:
@@ -94,6 +99,8 @@ class Session:
             error=str(self.error),
             guard_type=self.guard_type,
             boost_recorded=self.boost_recorded,
+            cards_left=self.farm.left() if self.account.farm_cards else (0, 0),
+            achievements=self.job.progress() if self.job else None,
             reconnect_attempt=self.reconnect_attempt,
             down_since=self.down_since,
             retry_at=self.retry_at,

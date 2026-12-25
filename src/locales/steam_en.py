@@ -75,4 +75,8 @@ MESSAGES = {
     "steam.guard.otpauth_unreadable": "Could not read the secret from the otpauth link.",
     'steam.alert.goal': 'Goal reached: {hours} h in game {app_id}. Removed it from the list.',
     'steam.alert.goal_last': 'Goal reached: {hours} h in game {app_id}. No other games left, the account is stopped.',
+    'steam.alert.cards_done': 'All cards have dropped. Back to boosting hours.',
+    'steam.alert.cards_failed': 'Could not read the list of card drops. I will try again in 5 minutes.',
+    'steam.alert.achievements_done': 'Achievements finished. Games: {done}/{total}, unlocked: {unlocked}, protected: {protected}, errors: {failed}.',
+    'steam.alert.achievements_failed': 'Unlocking stopped because of errors. Games: {done}/{total}, unlocked: {unlocked}, errors: {failed}.',
 }

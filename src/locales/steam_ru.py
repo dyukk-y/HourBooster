@@ -75,4 +75,8 @@ MESSAGES = {
     "steam.guard.otpauth_unreadable": "Не удалось прочитать secret из otpauth-ссылки.",
     'steam.alert.goal': 'Цель достигнута: {hours} ч в игре {app_id}. Убрал её из списка.',
     'steam.alert.goal_last': 'Цель достигнута: {hours} ч в игре {app_id}. Других игр нет, аккаунт остановлен.',
+    'steam.alert.cards_done': 'Все карточки выпали. Возвращаюсь к накрутке часов.',
+    'steam.alert.cards_failed': 'Не получилось прочитать список карточек. Попробую ещё раз через 5 минут.',
+    'steam.alert.achievements_done': 'Достижения готовы. Игр: {done}/{total}, открыто: {unlocked}, защищено: {protected}, ошибок: {failed}.',
+    'steam.alert.achievements_failed': 'Открытие достижений остановлено из-за ошибок. Игр: {done}/{total}, открыто: {unlocked}, ошибок: {failed}.',
 }

@@ -27,6 +27,8 @@ from .states import AccountForm, GuardCode
 from .ui import (
     PAGE_SIZE,
     account_keyboard,
+    achievements_keyboard,
+    achievements_text,
     account_text,
     code_keyboard,
     code_text,
@@ -47,7 +49,7 @@ MAX_IMPORT_LINES = 15
 CODE_VIEW_SECONDS = 300
 LIVE_REFRESH_SECONDS = 5
 LIVE_FIELDS = ("title", "custom_game_name")  # safe to change while the account runs
-NAMED_ACTIONS = ("field", "gadd", "gdel", "gpri", "gshare", "goal")  # their callback data carries an argument before the page
+NAMED_ACTIONS = ("field", "gadd", "gdel", "gpri", "gshare", "goal", "achone")  # their callback data carries an argument before the page
 STORE_LINK = re.compile(r"(?:store\.steampowered\.com|steamcommunity\.com)/app/(\d+)")
 ID_LIST = re.compile(r"[\d\s,;]+")
 
@@ -190,6 +192,12 @@ class BoosterController:
             "gshare": self.set_priority,
             "goal": self.ask_goal,
             "online": self.toggle_online,
+            "farm": self.toggle_farm,
+            "ach": self._achievements_screen,
+            "achall": self._achievements_screen,
+            "achgo": self._achievements_screen,
+            "achone": self._achievements_screen,
+            "achstop": self._achievements_screen,
             "start": lambda chat, call, state: self.start_account(chat, call.account_id, call.page, state),
             "guard": lambda chat, call, state: self.prompt_guard(chat, call.account_id, call.page, state),
             "stop": lambda chat, call, state: self.stop_account(chat, call.account_id, call.page),
@@ -305,7 +313,8 @@ class BoosterController:
         await self.ui.show_for_chat(
             chat_id,
             account_text(account, stats, snapshot, detailed=detailed, game_names=names, hours=hours),
-            account_keyboard(account.id, snapshot, page, bool(account.shared_secret), account.online, goals),
+            account_keyboard(account.id, snapshot, page, bool(account.shared_secret), account.online, goals,
+                             account.farm_cards),
         )
         if start_refresh and snapshot.status in LIVE_STATUSES:
             self.ui.start_live_refresh(
@@ -489,6 +498,49 @@ class BoosterController:
             self.database.set_online(account.id, not account.online)
             self.sessions.update_live(self.database.get_account(account.id))
         await self.render_account(chat_id, call.account_id, call.page, True)
+
+    async def toggle_farm(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        account = self.database.get_account(call.account_id)
+        if account is not None:
+            self.sessions.set_farm_cards(account.id, not account.farm_cards)
+        await self.render_account(chat_id, call.account_id, call.page, True)
+
+    async def _achievements_screen(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        await state.clear()
+        note = ""
+        if call.action == "achgo" or (call.action == "achone" and call.arg.isdigit()):
+            app_ids = [int(call.arg)] if call.action == "achone" else None
+            if not self.sessions.start_achievements(call.account_id, app_ids):
+                note = t("bot.ach.busy")
+        elif call.action == "achstop":
+            self.sessions.stop_achievements(call.account_id)
+        await self.render_achievements(chat_id, call.account_id, call.page, True,
+                                       confirm=call.action == "achall", note=note)
+
+    async def render_achievements(self, chat_id: int, account_id: int, page: int, start_refresh: bool,
+                                  confirm: bool = False, note: str = "") -> None:
+        account = self.database.get_account(account_id)
+        if account is None:
+            await self.render_home(chat_id, page, True)
+            return
+        names = await self.game_names.get_names(account.games)
+        if not self.ui.is_current_screen(chat_id):
+            return
+        snapshot = self.sessions.get_snapshot(account.id)
+        if confirm and not note:
+            note = t("bot.ach.confirm")
+        await self.ui.show_for_chat(
+            chat_id,
+            achievements_text(account.title, snapshot, note),
+            achievements_keyboard(account.id, page, snapshot,
+                                  [(game, names.get(game, str(game))) for game in account.games], confirm),
+        )
+        if start_refresh and snapshot.achievements:
+            self.ui.start_live_refresh(
+                chat_id, lambda: self.render_achievements(chat_id, account_id, page, False),
+                interval=LIVE_REFRESH_SECONDS)
+        elif not snapshot.achievements:
+            self.ui.stop_live_refresh(chat_id)
 
     async def ask_goal(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
         account = self.database.get_account(call.account_id)

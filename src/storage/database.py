@@ -37,6 +37,7 @@ class Account:
     priority_game: int = 0  # App ID that runs all the time; 0 = no priority
     others_percent: int = 50  # share of the time the other games run when there is a priority
     online: bool = False  # show the account to friends as online
+    farm_cards: bool = False
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,8 @@ class Database:
                 autostart INTEGER NOT NULL DEFAULT 0,
                 priority_game INTEGER NOT NULL DEFAULT 0,
                 others_percent INTEGER NOT NULL DEFAULT 50,
-                online INTEGER NOT NULL DEFAULT 0
+                online INTEGER NOT NULL DEFAULT 0,
+                farm_cards INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS boost_sessions (
@@ -171,6 +173,8 @@ class Database:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN others_percent INTEGER NOT NULL DEFAULT 50")
         if "online" not in columns:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN online INTEGER NOT NULL DEFAULT 0")
+        if "farm_cards" not in columns:
+            self._connection.execute("ALTER TABLE accounts ADD COLUMN farm_cards INTEGER NOT NULL DEFAULT 0")
         self._connection.commit()
 
     @property
@@ -282,6 +286,7 @@ class Database:
             priority_game=int(row["priority_game"]),
             others_percent=int(row["others_percent"]),
             online=bool(row["online"]),
+            farm_cards=bool(row["farm_cards"]),
         )
 
     @staticmethod
@@ -347,6 +352,10 @@ class Database:
     def set_online(self, account_id: int, online: bool) -> None:
         with self._lock, self._connection:
             self._connection.execute("UPDATE accounts SET online = ? WHERE id = ?", (int(online), int(account_id)))
+
+    def set_farm_cards(self, account_id: int, enabled: bool) -> None:
+        with self._lock, self._connection:
+            self._connection.execute("UPDATE accounts SET farm_cards = ? WHERE id = ?", (int(enabled), int(account_id)))
 
     def add_game_seconds(self, account_id: int, app_ids: Sequence[int], seconds: float) -> None:
         with self._lock, self._connection:

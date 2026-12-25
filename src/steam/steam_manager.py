@@ -11,6 +11,7 @@ from steam.client import EResult
 from steam.enums import EPersonaState
 from steam.enums.emsg import EMsg
 from .auth import MAX_GAMES, AuthError, SteamAuth, THROTTLE_DELAY, TokenSteamClient, refresh_token_expiry
+from .jobs import AchievementJob, CardFarm
 from .guard import generate_code, seconds_to_next_window, steam_clock
 from .session import (
     AWAITING, LIVE_STATUSES, AuthExpired, Retry, Session, SessionSnapshot, SessionStatus, Stop, StoredToken,
@@ -271,6 +272,8 @@ class SteamSessionManager:
     def _games_now(session: Session) -> tuple:
         """What Steam should be told right now: the priority game first, the rest only for their share."""
         account = session.account
+        if account.farm_cards and session.farm.games():
+            return session.farm.games(), ""
         games = tuple(account.games)
         if account.priority_game in games:
             phase = (time.monotonic() - session.games_since) % ROTATION_SECONDS
@@ -531,10 +534,57 @@ class SteamSessionManager:
                         self._send_games(session, client)
                 if session.account.online != session.sent_online:
                     self._send_status(session, client)
+                self._run_jobs(session, client)
             client.sleep(0.2)
         if not session.cancelled.is_set():
             # A trailing ClientLoggedOff is parsed in its own greenlet; let it land.
             client.sleep(0.5)
+
+    def _run_jobs(self, session: Session, client: TokenSteamClient) -> None:
+        token = self._tokens.get(session.account.id)
+        if token is None or session.cancelled.is_set():
+            return
+        if session.account.farm_cards and session.status == SessionStatus.ACTIVE:
+            outcome = session.farm.step(token.steam_id, token.token)
+            if outcome == "done":
+                self._database.set_farm_cards(session.account.id, False)
+                session.account = self._database.get_account(session.account.id)
+                self._notify(session, t("steam.alert.cards_done"), "ok")
+            elif outcome == "failed":
+                self._notify(session, t("steam.alert.cards_failed"))
+        if session.job is not None:
+            outcome = session.job.step(client, token.steam_id, token.token)
+            if outcome:
+                done, total, unlocked, protected, failed = session.job.progress()
+                session.job = None
+                self._notify(session, t("steam.alert.achievements_" + outcome, done=done, total=total,
+                                        unlocked=unlocked, protected=protected, failed=failed),
+                             "ok" if outcome == "done" else "warning")
+
+    def start_achievements(self, account_id: int, app_ids: Optional[list] = None) -> bool:
+        """Unlock in ``app_ids`` or in every owned game; needs a connected account with no job running."""
+        with self._lock:
+            session = self._sessions.get(int(account_id))
+            if (session is None or session.job is not None
+                    or session.status not in (SessionStatus.ACTIVE, SessionStatus.PAUSED)):
+                return False
+            session.job = AchievementJob(app_ids)
+            return True
+
+    def stop_achievements(self, account_id: int) -> None:
+        with self._lock:
+            session = self._sessions.get(int(account_id))
+            if session is not None:
+                session.job = None
+
+    def set_farm_cards(self, account_id: int, enabled: bool) -> None:
+        with self._lock:
+            self._database.set_farm_cards(int(account_id), enabled)
+            session = self._sessions.get(int(account_id))
+            if session is not None:
+                session.farm = CardFarm()  # read the drops afresh
+                if session.status in LIVE_STATUSES:
+                    session.account = self._database.get_account(int(account_id))
 
     def _dispose(self, client: Optional[TokenSteamClient]) -> None:
         if client is None:

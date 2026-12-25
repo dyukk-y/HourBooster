@@ -59,6 +59,10 @@ flowchart TD
 > [!WARNING]
 > Normal shutdown stops Steam workers and records session durations. After an unexpected termination, when SQLite still contains `active_since`, the next launch closes that session using the new current time, so downtime between termination and restart can end up in the statistics. These values are local bot accounting, not an independent or guaranteed-accurate Steam playtime source.
 
+## 🃏 Cards and 🏆 achievements
+
+"Farm cards" runs the games that still have card drops: all together up to 2 hours, then one at a time. The usual game list, priority and goals wait meanwhile. "Achievements" unlocks them in one game or in all owned games one by one. Server-protected achievements cannot be unlocked. Both features break Steam rules: use at your own risk.
+
 ## 🔐 Encryption
 
 Set the `SECRET_KEY` environment variable (a random string of 16+ characters). Passwords, `shared_secret` and the Telegram token are then stored encrypted, and the Steam login token survives restarts. Without this key the database cannot be read: if it is lost, delete the database and add the accounts again.

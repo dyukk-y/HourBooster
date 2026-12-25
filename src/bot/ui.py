@@ -118,7 +118,7 @@ def dashboard_text(rows: Iterable[tuple], total_accounts: int) -> str:
 
 def account_keyboard(account_id: int, snapshot: SessionSnapshot, page: int,
                      has_guard_secret: bool = False, online: bool = False,
-                     goals: Iterable[tuple] = ()) -> InlineKeyboardMarkup:
+                     goals: Iterable[tuple] = (), farm: bool = False) -> InlineKeyboardMarkup:
     suffix = "{0}:{1}".format(account_id, page)
     awaiting = snapshot.status in (SessionStatus.AWAITING_GUARD, SessionStatus.AWAITING_EMAIL)
     if snapshot.status in (SessionStatus.ACTIVE, SessionStatus.CONNECTING, SessionStatus.RECONNECTING,
@@ -138,6 +138,8 @@ def account_keyboard(account_id: int, snapshot: SessionSnapshot, page: int,
         [_button(t("bot.button.games"), "games:" + suffix, "primary"),
          _button(t("bot.button.stats"), "stats:" + suffix)],
         [_button(t("bot.button.online" if online else "bot.button.invisible"), "online:" + suffix)],
+        [_button(t("bot.button.cards_on" if farm else "bot.button.cards_off"), "farm:" + suffix),
+         _button(t("bot.button.achievements"), "ach:" + suffix)],
         [_button(t("bot.button.edit"), "edit:" + suffix), _button(t("bot.button.delete"), "delete:" + suffix)],
         [_button(t("bot.button.all_accounts"), "home:{0}".format(page))],
     ])
@@ -169,6 +171,12 @@ def account_text(account: Account, stats: AccountStats, snapshot: SessionSnapsho
         if snapshot.retry_at is not None and snapshot.retry_at > time.time():
             line += t("bot.account.reconnect_next", seconds=int(math.ceil(snapshot.retry_at - time.time())))
         text += line + "\n"
+
+    if account.farm_cards:
+        cards, games = snapshot.cards_left
+        text += (t("bot.cards.left", cards=cards, games=games) if cards else t("bot.cards.waiting")) + "\n"
+    if snapshot.achievements:
+        text += achievements_line(snapshot.achievements) + "\n"
 
     if snapshot.guard_type == "confirmation":
         text += t("bot.account.guard_confirmation") + "\n"
@@ -246,6 +254,41 @@ def games_keyboard(account_id: int, page: int, games: list, names: Dict[int, str
     rows.append([_button(t("bot.button.done"), "gdone:{0}:{1}".format(account_id, page), "primary")])
     if not account_id:
         rows.append([_button(t("bot.button.cancel"), "cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def achievements_line(progress: tuple) -> str:
+    done, total, unlocked, protected, failed = progress
+    if not total:
+        return t("bot.ach.listing")
+    return t("bot.ach.progress", done=done, total=total, unlocked=unlocked, protected=protected, failed=failed)
+
+
+def achievements_text(title: str, snapshot: SessionSnapshot, note: str = "") -> str:
+    text = "<h3>{0}</h3>\n{1}\n".format(t("bot.ach.title", title=html.escape(title)), t("bot.ach.help"))
+    if snapshot.achievements:
+        text += achievements_line(snapshot.achievements) + "\n"
+    elif snapshot.status not in (SessionStatus.ACTIVE, SessionStatus.PAUSED):
+        note = t("bot.ach.start_first")
+    if note:
+        text += "<blockquote>{0}</blockquote>".format(note)
+    return text
+
+
+def achievements_keyboard(account_id: int, page: int, snapshot: SessionSnapshot, games: list,
+                          confirm: bool = False) -> InlineKeyboardMarkup:
+    suffix = "{0}:{1}".format(account_id, page)
+    rows = []
+    if snapshot.achievements:
+        rows.append([_button(t("bot.button.ach_stop"), "achstop:" + suffix, "danger")])
+    elif snapshot.status in (SessionStatus.ACTIVE, SessionStatus.PAUSED):
+        if confirm:
+            rows.append([_button(t("bot.button.ach_confirm"), "achgo:" + suffix, "danger")])
+        else:
+            rows.append([_button(t("bot.button.ach_all"), "achall:" + suffix, "primary")])
+            rows.extend([_button("🏆 " + _game_name(name, 30), "achone:{0}:{1}:{2}".format(account_id, app_id, page))]
+                        for app_id, name in games)
+    rows.append([_button(t("bot.button.back"), "account:" + suffix)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

@@ -8,6 +8,7 @@ from unittest import mock
 
 import gevent
 import trustme
+import vdf
 from gevent import socket
 from gevent.server import StreamServer
 from gevent.ssl import SSLContext
@@ -18,7 +19,7 @@ from steam.utils.proto import set_proto_bit
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, BytesMessage, Request
 
-from src.steam import auth, websocket
+from src.steam import achievements, auth, websocket
 from src.steam.websocket import WebSocketConnection, client_context
 
 
@@ -46,6 +47,18 @@ class WebSocketLogonTests(unittest.TestCase):
                             reply.body.heartbeat_seconds = 9
                             reply.header.steamid = 76561197960287930
                             tls.sendall(protocol.send(BytesMessage(data=reply.serialize())))
+                        elif emsg in (EMsg.ClientGetUserStats, EMsg.ClientStoreUserStats2):
+                            asked = MsgProto(emsg, bytes(event.data))
+                            get = emsg == EMsg.ClientGetUserStats
+                            reply = MsgProto(EMsg.ClientGetUserStatsResponse if get
+                                             else EMsg.ClientStoreUserStatsResponse)
+                            reply.header.jobid_target = asked.header.jobid_source
+                            reply.body.eresult = 1
+                            if get:
+                                reply.body.schema = vdf.binary_dumps(
+                                    {"10": {"stats": {"1": {"bits": {"0": {"bit": 0}, "1": {"bit": 1}}}}}})
+                                reply.body.crc_stats = 7
+                            tls.sendall(protocol.send(BytesMessage(data=reply.serialize())))
 
         def work():
             server = StreamServer(("127.0.0.1", 0), serve)
@@ -59,6 +72,7 @@ class WebSocketLogonTests(unittest.TestCase):
                     client.set_played_games(list(range(1, 41)), "My game")
                     client.change_status(persona_state=EPersonaState.Online)
                     client.sleep(0.3)
+                    outcome["achievements"] = achievements.unlock_all(client, 76561197960287930, 10)
                     outcome["logged_on"] = client.logged_on
                     client.disconnect()
             finally:
@@ -73,7 +87,7 @@ class WebSocketLogonTests(unittest.TestCase):
         thread.start()
         thread.join(20)
 
-        self.assertEqual(outcome, {"result": EResult.OK, "logged_on": True})
+        self.assertEqual(outcome, {"result": EResult.OK, "logged_on": True, "achievements": (2, 0)})
         messages = dict(received)
         self.assertIn(EMsg.ClientLogon, messages)
         status = MsgProto(EMsg.ClientChangeStatus, messages[EMsg.ClientChangeStatus])
