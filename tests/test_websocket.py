@@ -90,6 +90,7 @@ class WebSocketLogonTests(unittest.TestCase):
         self.assertEqual(outcome, {"result": EResult.OK, "logged_on": True, "achievements": (2, 0)})
         messages = dict(received)
         self.assertIn(EMsg.ClientLogon, messages)
+        self.assertTrue(MsgProto(EMsg.ClientLogon, messages[EMsg.ClientLogon]).body.should_remember_password)
         status = MsgProto(EMsg.ClientChangeStatus, messages[EMsg.ClientChangeStatus])
         self.assertEqual(status.body.persona_state, EPersonaState.Online)
         played = MsgProto(EMsg.ClientGamesPlayed, messages[EMsg.ClientGamesPlayed])

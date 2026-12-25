@@ -206,7 +206,7 @@ class TokenSteamClient(SteamClient):
         message.body.client_package_version = 1561159470
         message.body.client_os_type = EOSType.Windows10
         message.body.client_language = "english"
-        message.body.should_remember_password = False
+        message.body.should_remember_password = True  # we log on with a saved token and keep it
         message.body.supports_rate_limit_response = True
         message.body.chat_mode = self.chat_mode
         message.body.obfuscated_private_ip.v4 = LOGIN_ID
