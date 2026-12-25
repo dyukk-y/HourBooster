@@ -136,6 +136,18 @@ class SteamAuth:
         self.client_id = body.get("new_client_id") or self.client_id
         return body.get("refresh_token")
 
+    def generate_access_token(self, refresh_token, steam_id):
+        """Exchange the durable refresh token for a short-lived CM access token."""
+        body = self._call("GenerateAccessTokenForApp", {
+            "refresh_token": refresh_token,
+            "steamid": str(steam_id),
+            "renewal_type": 1,
+        })
+        access_token = body.get("access_token")
+        if not access_token:
+            raise AuthError(Text("steam.auth.unreachable"), transient=True)
+        return access_token
+
 
 class TokenSteamClient(SteamClient):
     def set_played_games(self, app_ids, custom_name=""):
@@ -194,7 +206,13 @@ class TokenSteamClient(SteamClient):
         message.body.supports_rate_limit_response = True
         message.body.chat_mode = self.chat_mode
         message.body.eresult_sentryfile = EResult.FileNotFound
-        message.body.access_token = refresh_token
+        # ClientLogon requires an app access token, not the durable refresh token.
+        token_auth = SteamAuth()
+        try:
+            access_token = token_auth.generate_access_token(refresh_token, steam_id)
+        finally:
+            token_auth.close()
+        message.body.access_token = access_token
         self.send(message)
         self.last_logon_stage = "client_logon_response"
         response = self.wait_msg(EMsg.ClientLogOnResponse, timeout=30)
