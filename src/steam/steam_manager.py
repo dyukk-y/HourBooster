@@ -35,6 +35,7 @@ TOKEN_MIN_LIFETIME = 600
 POLL_FAILURES_BEFORE_RETRY = 20
 SHUTDOWN_JOIN_TIMEOUT = 15.0
 RESUME_GAMES_INTERVAL = 30.0
+ROTATION_SECONDS = 1800.0        # with a priority game, the others run for their share of every such period
 
 TRANSIENT_RESULTS = frozenset({
     EResult.Fail, EResult.NoConnection, EResult.Busy, EResult.Timeout, EResult.ServiceUnavailable,
@@ -250,7 +251,24 @@ class SteamSessionManager:
         if now - session.last_resume_at < RESUME_GAMES_INTERVAL:
             return
         session.last_resume_at = now
-        client.set_played_games(session.account.games, session.account.custom_game_name)
+        self._send_games(session, client)
+
+    @staticmethod
+    def _games_now(session: Session) -> tuple:
+        """What Steam should be told right now: the priority game first, the rest only for their share."""
+        account = session.account
+        games = tuple(account.games)
+        if account.priority_game in games:
+            phase = (time.monotonic() - session.games_since) % ROTATION_SECONDS
+            others = tuple(game for game in games if game != account.priority_game)
+            if phase >= ROTATION_SECONDS * account.others_percent / 100:
+                others = ()
+            games = (account.priority_game,) + others
+        return games, account.custom_game_name
+
+    def _send_games(self, session: Session, client: TokenSteamClient) -> None:
+        session.sent_games = self._games_now(session)
+        client.set_played_games(*session.sent_games)
 
     def _logged_off(self, session: Session, client: TokenSteamClient, message) -> None:
         with self._lock:
@@ -265,13 +283,12 @@ class SteamSessionManager:
     def has_live_session(self, account_id: int) -> bool:
         return self.get_snapshot(account_id).status in LIVE_STATUSES
 
-    def update_games(self, account: Account) -> None:
-        """Give a running session the new game list; its own thread sends it to Steam."""
+    def update_live(self, account: Account) -> None:
+        """Give a running session the edited account; its own thread sends new games to Steam."""
         with self._lock:
             session = self._sessions.get(account.id)
             if session is not None and session.status in LIVE_STATUSES:
                 session.account = account
-                session.games_changed = True
 
     def forget_account(self, account_id: int) -> None:
         """Drop the in-memory refresh token (credentials changed or the account was deleted)."""
@@ -428,9 +445,8 @@ class SteamSessionManager:
     def _hold(self, session: Session, client: TokenSteamClient) -> None:
         while client.connected and client.logged_on and not session.cancelled.is_set():
             with self._lock:
-                if session.games_changed and session.status == SessionStatus.ACTIVE:
-                    session.games_changed = False
-                    client.set_played_games(session.account.games, session.account.custom_game_name)
+                if session.status == SessionStatus.ACTIVE and self._games_now(session) != session.sent_games:
+                    self._send_games(session, client)
             client.sleep(0.2)
         if not session.cancelled.is_set():
             # A trailing ClientLoggedOff is parsed in its own greenlet; let it land.
@@ -596,8 +612,8 @@ class SteamSessionManager:
                 session.error = Text("steam.alert.playing_elsewhere")
                 self._notify(session, session.error)
                 return
-            session.games_changed = False
-            client.set_played_games(session.account.games, session.account.custom_game_name)
+            session.games_since = time.monotonic()
+            self._send_games(session, client)
             self._database.start_boost(session.account.id)
             session.boost_recorded = True
             session.status = SessionStatus.ACTIVE

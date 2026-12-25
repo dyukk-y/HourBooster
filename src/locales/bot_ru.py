@@ -116,4 +116,7 @@ MESSAGES = {
     'bot.games.found': '👇 Нажмите нужную игру.',
     'bot.games.not_found': 'Ничего не нашлось по запросу «{query}».',
     'bot.games.search_failed': '⚠️ Поиск Steam недоступен. Пришлите ссылку на игру или App ID.',
+    'bot.edit.stop_first': '⏹️ Чтобы сменить это или удалить аккаунт, сначала остановите его.',
+    'bot.games.priority_help': '☆ Нажмите на игру, чтобы сделать её приоритетной.',
+    'bot.games.share_note': '⭐ идёт всё время, остальные {percent}% времени.',
 }

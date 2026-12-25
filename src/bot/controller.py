@@ -46,7 +46,8 @@ MAX_GUARD_FILE_BYTES = 64 * 1024
 MAX_IMPORT_LINES = 15
 CODE_VIEW_SECONDS = 300
 LIVE_REFRESH_SECONDS = 5
-NAMED_ACTIONS = ("field", "gadd", "gdel")  # their callback data carries an argument before the page
+LIVE_FIELDS = ("title", "custom_game_name")  # safe to change while the account runs
+NAMED_ACTIONS = ("field", "gadd", "gdel", "gpri", "gshare")  # their callback data carries an argument before the page
 STORE_LINK = re.compile(r"(?:store\.steampowered\.com|steamcommunity\.com)/app/(\d+)")
 ID_LIST = re.compile(r"[\d\s,;]+")
 
@@ -184,6 +185,8 @@ class BoosterController:
             "gadd": lambda chat, call, state: self.change_game(chat, call, state, add=True),
             "gdel": lambda chat, call, state: self.change_game(chat, call, state, add=False),
             "gdone": self.finish_games,
+            "gpri": self.set_priority,
+            "gshare": self.set_priority,
             "start": lambda chat, call, state: self.start_account(chat, call.account_id, call.page, state),
             "guard": lambda chat, call, state: self.prompt_guard(chat, call.account_id, call.page, state),
             "stop": lambda chat, call, state: self.stop_account(chat, call.account_id, call.page),
@@ -226,17 +229,17 @@ class BoosterController:
             await self.render_home(chat_id, page, True)
 
     async def _account_is_busy(self, chat_id: int, account_id: int, page: int) -> bool:
-        """An account that is running cannot be edited or deleted: show its card instead."""
+        """Login, password, Guard and deletion need a stopped account: say so instead of doing nothing."""
         if not self.sessions.has_live_session(account_id):
             return False
-        await self.render_account(chat_id, account_id, page, True)
+        await self._render_edit_menu(chat_id, account_id, page, t("bot.edit.stop_first"))
         return True
 
     async def clear_field(self, chat_id: int, account_id: int, page: int, field: str, state: FSMContext) -> None:
-        if await self._account_is_busy(chat_id, account_id, page):
+        if field not in LIVE_FIELDS and await self._account_is_busy(chat_id, account_id, page):
             return
         if self.database.get_account(account_id):
-            self.database.update_account(account_id, field, "")
+            self.sessions.update_live(self.database.update_account(account_id, field, ""))
         await self.show_edit_menu(chat_id, account_id, page, state)
 
     async def switch_language(self, chat_id: int) -> None:
@@ -390,10 +393,14 @@ class BoosterController:
         names = await self.game_names.get_names(games)
         if not self.ui.is_current_screen(chat_id):
             return
+        priority, percent = await self._priority_of(account_id, state)
+        if priority not in games:
+            priority = 0
         await self.ui.show_for_chat(
             chat_id,
-            games_text(title, games, names, MAX_GAMES, note, draft=not account_id),
-            games_keyboard(account_id, page, games, names, found or []),
+            games_text(title, games, names, MAX_GAMES, note, draft=not account_id,
+                       priority=priority, percent=percent),
+            games_keyboard(account_id, page, games, names, found or [], priority, percent),
         )
 
     async def open_games(self, chat_id: int, account_id: int, page: int, state: FSMContext) -> None:
@@ -408,7 +415,7 @@ class BoosterController:
             await state.update_data(games=games)
             return
         # A running account picks the new list up at once, without a new login.
-        self.sessions.update_games(self.database.update_account(account_id, "games", games))
+        self.sessions.update_live(self.database.update_account(account_id, "games", games))
 
     async def _add_games(self, account_id: int, app_ids: list, state: FSMContext) -> str:
         """Append to the list; returns the note to show."""
@@ -439,6 +446,32 @@ class BoosterController:
         else:
             await self._save_games(call.account_id, [game for game in games if game != app_id], state)
         await self._render_games(chat_id, call.account_id, call.page, state, note=note)
+
+    async def _priority_of(self, account_id: int, state: FSMContext):
+        if account_id:
+            account = self.database.get_account(account_id)
+            return (account.priority_game, account.others_percent) if account else (0, 50)
+        data = await state.get_data()
+        return int(data.get("priority") or 0), int(data.get("percent", 50))
+
+    async def set_priority(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        current = await self._games_of(call.account_id, state)
+        if current is None or not call.arg.isdigit():
+            await self.render_home(chat_id, call.page, True)
+            return
+        await state.set_state(AccountForm.games)
+        await state.update_data(account_id=call.account_id, page=call.page)
+        priority, percent = await self._priority_of(call.account_id, state)
+        if call.action == "gshare":
+            percent = min(100, int(call.arg))
+        else:  # tapping the starred game again removes the priority
+            priority = 0 if priority == int(call.arg) else int(call.arg)
+        if call.account_id:
+            self.database.set_priority(call.account_id, priority, percent)
+            self.sessions.update_live(self.database.get_account(call.account_id))
+        else:
+            await state.update_data(priority=priority, percent=percent)
+        await self._render_games(chat_id, call.account_id, call.page, state)
 
     async def games_input(self, message: Message, state: FSMContext) -> None:
         text = (message.text or "").strip()
@@ -479,6 +512,7 @@ class BoosterController:
             except StorageError as error:
                 await self._render_games(chat_id, 0, 0, state, note=html.escape(str(error)))
                 return
+            self.database.set_priority(account.id, int(data.get("priority") or 0), int(data.get("percent", 50)))
             call = call._replace(account_id=account.id)
         await state.clear()
         await self.render_account(chat_id, call.account_id, call.page, True)
@@ -554,20 +588,22 @@ class BoosterController:
             await self._render_import(chat_id, lines, hint)
 
     async def show_edit_menu(self, chat_id: int, account_id: int, page: int, state: FSMContext) -> None:
+        await state.clear()
+        await self._render_edit_menu(chat_id, account_id, page)
+
+    async def _render_edit_menu(self, chat_id: int, account_id: int, page: int, note: str = "") -> None:
         account = self.database.get_account(account_id)
         if account is None:
             await self.render_home(chat_id, page, True)
             return
-        if await self._account_is_busy(chat_id, account_id, page):
-            return
-
         self.ui.stop_live_refresh(chat_id)
-        await state.clear()
         text = t(
             "bot.edit.menu",
             title=html.escape(account.title),
             guard=t("bot.guard.mode.auto_saved" if account.shared_secret else "bot.guard.mode.manual"),
         )
+        if note:
+            text += "\n<blockquote>{0}</blockquote>".format(note)
         await self.ui.show_for_chat(
             chat_id,
             text,
@@ -582,7 +618,7 @@ class BoosterController:
         if account is None or field not in prompt_fields:
             await self.render_home(chat_id, page, True)
             return
-        if await self._account_is_busy(chat_id, account_id, page):
+        if field not in LIVE_FIELDS and await self._account_is_busy(chat_id, account_id, page):
             return
         await state.clear()
         await state.set_state(AccountForm.edit_value)
@@ -601,7 +637,7 @@ class BoosterController:
             account_id = int(data["account_id"])
             field = str(data["field"])
             page = self._page(data.get("page"))
-            if self.sessions.has_live_session(account_id):
+            if field not in LIVE_FIELDS and self.sessions.has_live_session(account_id):
                 await state.clear()
                 await self.render_account(self._chat_id(message), account_id, page, True)
                 return
@@ -611,7 +647,7 @@ class BoosterController:
                 text = await self._download_text(message) if message.document else value
                 account = self.database.get_account(account_id)
                 value = resolve_shared_secret(text, account.username if account else None)
-            self.database.update_account(account_id, field, value)
+            self.sessions.update_live(self.database.update_account(account_id, field, value))
             if field in ("password", "username"):
                 self.sessions.forget_account(account_id)
         except (KeyError, ValueError, StorageError) as error:

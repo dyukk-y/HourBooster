@@ -487,10 +487,20 @@ class KickAndPauseTests(ManagerCase):
     def test_games_edited_while_running_are_sent_at_once(self):
         self.start()
         self.wait_status(SessionStatus.ACTIVE)
-        self.manager.update_games(self.database.update_account(self.account.id, "games", [440]))
+        self.manager.update_live(self.database.update_account(self.account.id, "games", [440]))
         client = self.world.clients[0]
         self.wait_for(lambda: client.played == [440], "new games")
         self.assertEqual(len(self.world.clients), 1)
+
+    def test_priority_game_runs_alone_after_the_others_had_their_share(self):
+        self.database.set_priority(self.account.id, 570, 50)
+        self.account = self.database.get_account(self.account.id)
+        with mock.patch.object(steam_manager, "ROTATION_SECONDS", 1.0):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            client = self.world.clients[0]
+            self.wait_for(lambda: client.played == [570], "priority only")
+            self.wait_for(lambda: client.played == [570, 730], "everything again")
 
     def test_events_of_a_replaced_client_are_ignored(self):
         self.start()

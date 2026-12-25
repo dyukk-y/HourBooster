@@ -30,6 +30,8 @@ class Account:
     custom_game_name: str = ""
     shared_secret: str = dataclass_field(default="", repr=False)
     autostart: bool = False
+    priority_game: int = 0  # App ID that runs all the time; 0 = no priority
+    others_percent: int = 50  # share of the time the other games run when there is a priority
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,9 @@ class Database:
                 updated_at INTEGER NOT NULL,
                 custom_game_name TEXT NOT NULL DEFAULT '',
                 shared_secret TEXT NOT NULL DEFAULT '',
-                autostart INTEGER NOT NULL DEFAULT 0
+                autostart INTEGER NOT NULL DEFAULT 0,
+                priority_game INTEGER NOT NULL DEFAULT 0,
+                others_percent INTEGER NOT NULL DEFAULT 50
             );
 
             CREATE TABLE IF NOT EXISTS boost_sessions (
@@ -133,6 +137,10 @@ class Database:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN shared_secret TEXT NOT NULL DEFAULT ''")
         if "autostart" not in columns:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN autostart INTEGER NOT NULL DEFAULT 0")
+        if "priority_game" not in columns:
+            self._connection.execute("ALTER TABLE accounts ADD COLUMN priority_game INTEGER NOT NULL DEFAULT 0")
+        if "others_percent" not in columns:
+            self._connection.execute("ALTER TABLE accounts ADD COLUMN others_percent INTEGER NOT NULL DEFAULT 50")
         self._connection.commit()
 
     @staticmethod
@@ -159,6 +167,8 @@ class Database:
             custom_game_name=str(row["custom_game_name"]),
             shared_secret=str(row["shared_secret"]),
             autostart=bool(row["autostart"]),
+            priority_game=int(row["priority_game"]),
+            others_percent=int(row["others_percent"]),
         )
 
     @staticmethod
@@ -213,6 +223,13 @@ class Database:
                 "SELECT * FROM accounts WHERE id = ?", (int(account_id),)
             ).fetchone()
         return self._row_to_account(row) if row else None
+
+    def set_priority(self, account_id: int, app_id: int, others_percent: int) -> None:
+        with self._lock, self._connection:
+            self._connection.execute(
+                "UPDATE accounts SET priority_game = ?, others_percent = ? WHERE id = ?",
+                (max(0, int(app_id)), min(100, max(0, int(others_percent))), int(account_id)),
+            )
 
     def set_autostart(self, account_id: int, enabled: bool) -> None:
         """Remember whether the owner wants this account running, so a restart can resume it."""

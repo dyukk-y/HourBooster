@@ -116,4 +116,7 @@ MESSAGES = {
     'bot.games.found': '👇 Tap the game you want.',
     'bot.games.not_found': 'Nothing found for “{query}”.',
     'bot.games.search_failed': '⚠️ Steam search is unavailable. Send a store link or an App ID.',
+    'bot.edit.stop_first': '⏹️ Stop the account first to change this or delete it.',
+    'bot.games.priority_help': '☆ Tap a game to make it the priority.',
+    'bot.games.share_note': '⭐ runs all the time, the others {percent}% of it.',
 }

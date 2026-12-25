@@ -66,7 +66,8 @@ class Session:
     blocked_pause: bool = False
     logoff_result: Optional[int] = None
     last_resume_at: float = 0.0
-    games_changed: bool = False  # the owner edited the list while the account is running
+    sent_games: tuple = ()  # (App IDs, custom name) last reported to Steam
+    games_since: float = 0.0  # start of the priority rotation
     # Per session: survives reconnects.
     background: bool = False  # started by the bot itself (autostart): nobody is watching the screen
     ever_active: bool = False

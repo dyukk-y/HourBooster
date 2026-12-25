@@ -72,14 +72,16 @@ class CallbackDispatchTests(ControllerCase):
         await self.controller.handle_callback(self.callback("account:{0}:0".format(self.account.id)), state)
         state.clear.assert_awaited_once()
 
-    async def test_a_running_account_cannot_be_edited_or_deleted(self):
+    async def test_a_running_account_says_why_it_cannot_be_changed(self):
         with mock.patch.object(self.sessions, "has_live_session", return_value=True):
-            for data in ("edit:{0}:0", "delete:{0}:0", "confirm_delete:{0}:0", "clear_secret:{0}:0",
-                         "field:{0}:title:0"):
+            for data in ("delete:{0}:0", "confirm_delete:{0}:0", "clear_secret:{0}:0",
+                         "field:{0}:password:0"):
                 with self.subTest(data=data):
                     self.bot.edit_message_text.reset_mock()
                     await self.controller.handle_callback(self.callback(data.format(self.account.id)), mock.AsyncMock())
-                    self.assertIn("Login", self.last_screen()[0])  # the account card
+                    self.assertIn("Stop the account first", self.last_screen()[0])
+            await self.controller.handle_callback(self.callback("edit:{0}:0".format(self.account.id)), mock.AsyncMock())
+            self.assertIn(i18n.t("bot.button.title"), self.last_screen()[1])
         self.assertIsNotNone(self.database.get_account(self.account.id))
 
 
@@ -109,6 +111,15 @@ class GamePickerTests(ControllerCase):
         for app_id in (730, 570, 440, 252490):
             await self.press("gdel:{0}:{1}:0".format(self.account.id, app_id))
         self.assertEqual(self.games(), [252490])
+
+    async def test_priority_is_set_and_cleared_by_tapping(self):
+        await self.press("games:{0}:0".format(self.account.id))
+        await self.press("gpri:{0}:730:0".format(self.account.id))
+        await self.press("gshare:{0}:25:0".format(self.account.id))
+        account = self.database.get_account(self.account.id)
+        self.assertEqual((account.priority_game, account.others_percent), (730, 25))
+        await self.press("gpri:{0}:730:0".format(self.account.id))
+        self.assertEqual(self.database.get_account(self.account.id).priority_game, 0)
 
     async def test_search_offers_buttons_and_more_than_32_is_refused(self):
         await self.press("games:{0}:0".format(self.account.id))

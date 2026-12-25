@@ -178,25 +178,30 @@ def account_text(account: Account, stats: AccountStats, snapshot: SessionSnapsho
     text += "<h4>{0}</h4>\n<ul>\n".format(t("bot.account.games_header", count=len(account.games)))
     if account.custom_game_name:
         text += "<li>{0}</li>\n".format(t("bot.account.custom_game", name=html.escape(account.custom_game_name)))
-    for game in account.games:
+    for game in sorted(account.games, key=lambda game: game != account.priority_game):
         name = (game_names or {}).get(game, "App {0}".format(game))
         # Bounded so that even a long list fits the plain-text fallback.
-        text += "<li>{0}</li>\n".format(html.escape(_game_name(name)))
+        star = "⭐ " if game == account.priority_game else ""
+        text += "<li>{0}{1}</li>\n".format(star, html.escape(_game_name(name)))
     text += "</ul>"
+    if account.priority_game in account.games:
+        text += "\n" + t("bot.games.share_note", percent=account.others_percent)
     if detailed:
         text += "\n<footer>{0}</footer>".format(t("bot.account.stats_note"))
     return text
 
 
 def games_text(title: str, games: list, names: Dict[int, str], max_games: int, note: str = "",
-               draft: bool = False) -> str:
+               draft: bool = False, priority: int = 0, percent: int = 50) -> str:
     text = "<h3>{0}</h3>\n".format(t("bot.games.title", title=html.escape(title)))
     text += t("bot.games.count", count=len(games), max=max_games) + "\n"
     if games:
         text += "<ul>\n" + "".join(
-            "<li>{0} <code>{1}</code></li>\n".format(
+            "<li>{0}{1} <code>{2}</code></li>\n".format(
+                "⭐ " if app_id == priority else "",
                 html.escape(_game_name(names.get(app_id, "App {0}".format(app_id)))), app_id)
             for app_id in games) + "</ul>\n"
+    text += (t("bot.games.share_note", percent=percent) if priority else t("bot.games.priority_help")) + "\n"
     text += t("bot.games.help") + "\n"
     if draft:
         text += t("bot.games.draft") + "\n"
@@ -206,7 +211,7 @@ def games_text(title: str, games: list, names: Dict[int, str], max_games: int, n
 
 
 def games_keyboard(account_id: int, page: int, games: list, names: Dict[int, str],
-                   found: list) -> InlineKeyboardMarkup:
+                   found: list, priority: int = 0, percent: int = 50) -> InlineKeyboardMarkup:
     """Search results (or popular games) to add, then one remove button per chosen game."""
     def data(action: str, app_id: int) -> str:
         return "{0}:{1}:{2}:{3}".format(action, account_id, app_id, page)
@@ -217,9 +222,13 @@ def games_keyboard(account_id: int, page: int, games: list, names: Dict[int, str
         popular = [_button("➕ " + name, data("gadd", app_id)) for app_id, name in POPULAR_GAMES
                    if app_id not in games]
         rows.extend(popular[i:i + 2] for i in range(0, len(popular), 2))
-    remove = [_button("✖️ " + _game_name(names.get(app_id, str(app_id)), 24), data("gdel", app_id))
-              for app_id in games]
-    rows.extend(remove[i:i + 2] for i in range(0, len(remove), 2))
+    for app_id in games:
+        star = "⭐ " if app_id == priority else "☆ "
+        rows.append([_button(star + _game_name(names.get(app_id, str(app_id)), 30), data("gpri", app_id)),
+                     _button("✖️", data("gdel", app_id))])
+    if priority:
+        rows.append([_button(("✅ " if value == percent else "") + "{0}%".format(value), data("gshare", value))
+                     for value in (0, 25, 50, 75)])
     rows.append([_button(t("bot.button.done"), "gdone:{0}:{1}".format(account_id, page), "primary")])
     if not account_id:
         rows.append([_button(t("bot.button.cancel"), "cancel")])
