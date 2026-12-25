@@ -14,6 +14,7 @@ from steam.core.msg import MsgProto
 from steam.enums import EResult, EOSType
 from steam.enums.emsg import EMsg
 from steam.steamid import SteamID
+from steam.utils import ip4_to_int
 
 from ..i18n import Text
 
@@ -172,6 +173,9 @@ class TokenSteamClient(SteamClient):
         self.username = username
         message = MsgProto(EMsg.ClientLogon)
         message.header.steamid = SteamID(steam_id)
+        # Match ValvePython's regular SteamClient.login() handshake fields.
+        message.body.account_name = username
+        message.body.obfuscated_private_ip.v4 = ip4_to_int(self.connection.local_address) ^ 0xF00DBAAD
         message.body.protocol_version = 65580
         message.body.client_package_version = 1561159470
         message.body.client_os_type = EOSType.Windows10
