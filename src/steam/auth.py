@@ -134,7 +134,11 @@ class SteamAuth:
             "client_id": self.client_id, "request_id": self.request_id,
         })
         self.client_id = body.get("new_client_id") or self.client_id
-        return body.get("refresh_token")
+        refresh_token = body.get("refresh_token")
+        access_token = body.get("access_token")
+        if not refresh_token or not access_token:
+            raise AuthError(Text("steam.auth.unreachable"), transient=True)
+        return refresh_token, access_token
 
     def generate_access_token(self, refresh_token, steam_id):
         """Exchange the durable refresh token for a short-lived CM access token."""
@@ -206,12 +210,16 @@ class TokenSteamClient(SteamClient):
         message.body.supports_rate_limit_response = True
         message.body.chat_mode = self.chat_mode
         message.body.eresult_sentryfile = EResult.FileNotFound
-        # ClientLogon requires an app access token, not the durable refresh token.
-        token_auth = SteamAuth()
-        try:
-            access_token = token_auth.generate_access_token(refresh_token, steam_id)
-        finally:
-            token_auth.close()
+        # Use the access token returned by PollAuthSessionStatus for the initial logon.
+        # Reconnects exchange the durable refresh token for a fresh app access token.
+        access_token = getattr(self, "_pending_access_token", None)
+        self._pending_access_token = None
+        if not access_token:
+            token_auth = SteamAuth()
+            try:
+                access_token = token_auth.generate_access_token(refresh_token, steam_id)
+            finally:
+                token_auth.close()
         message.body.access_token = access_token
         self.send(message)
         self.last_logon_stage = "client_logon_response"
