@@ -22,7 +22,7 @@ class AccessMiddleware(BaseMiddleware):
         if isinstance(event, (Message, CallbackQuery)) and event.from_user:
             user_id = event.from_user.id
 
-        if user_id is None or user_id == self.allowed_user_id:
+        if user_id == self.allowed_user_id:
             return await handler(event, data)
 
         if isinstance(event, CallbackQuery):

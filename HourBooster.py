@@ -7,7 +7,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramNotFound, TelegramUnauthorizedError
+from aiogram.exceptions import TelegramAPIError, TelegramNotFound, TelegramUnauthorizedError
 
 from src.bot.access_middleware import AccessMiddleware
 from src.bot.commands import set_bot_commands
@@ -67,6 +67,8 @@ async def main(database_path: Path, setup: bool = False) -> None:
             await set_bot_commands(bot)
         except (TelegramNotFound, TelegramUnauthorizedError):
             raise ConfigurationError(t("core.main.commands_rejected")) from None
+        except TelegramAPIError as error:
+            logger.warning(t("core.main.commands_failed", error=type(error).__name__))
         logger.info(t("core.main.started"))
         notifications = asyncio.create_task(send_session_alerts(bot, app_config.allowed_user_id, sessions.alerts))
         sessions.autostart()

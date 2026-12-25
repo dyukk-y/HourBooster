@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest import mock
 
+import gevent
 import trustme
 from gevent import socket
 from gevent.server import StreamServer
@@ -17,7 +18,7 @@ from steam.utils.proto import set_proto_bit
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, BytesMessage, Request
 
-from src.steam import auth
+from src.steam import auth, websocket
 from src.steam.websocket import WebSocketConnection, client_context
 
 
@@ -79,6 +80,45 @@ class WebSocketLogonTests(unittest.TestCase):
         self.assertEqual(status.body.persona_state, EPersonaState.Online)
         played = MsgProto(EMsg.ClientGamesPlayed, messages[EMsg.ClientGamesPlayed])
         self.assertEqual(len(played.body.games_played), auth.MAX_GAMES)
+
+
+class SilentServerTests(unittest.TestCase):
+    def test_a_connection_that_stops_answering_is_dropped(self):
+        outcome = {}
+
+        def serve(sock, _address):
+            tls = server_context.wrap_socket(sock, server_side=True)
+            protocol = WSConnection(ConnectionType.SERVER)
+            protocol.receive_data(tls.recv(65536))
+            for event in protocol.events():
+                if isinstance(event, Request):
+                    tls.sendall(protocol.send(AcceptConnection()))
+            while tls.recv(65536):  # reads, never answers
+                pass
+
+        def work():
+            server = StreamServer(("127.0.0.1", 0), serve)
+            server.start()
+            try:
+                with mock.patch.object(websocket, "IDLE_PING", 0.2), \
+                        mock.patch.object(WebSocketConnection, "ssl_context", trusted):
+                    connection = WebSocketConnection()
+                    outcome["connected"] = connection.connect(("127.0.0.1", server.server_port))
+                    gevent.sleep(1.0)
+                    outcome["alive"] = connection.event_connected.is_set()
+            finally:
+                server.stop()
+
+        ca = trustme.CA()
+        server_context = SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ca.issue_cert("127.0.0.1").configure_cert(server_context)
+        trusted = client_context()
+        ca.configure_trust(trusted)
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        thread.join(20)
+
+        self.assertEqual(outcome, {"connected": True, "alive": False})
 
 
 if __name__ == "__main__":

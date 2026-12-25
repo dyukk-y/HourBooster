@@ -57,6 +57,17 @@ class EncryptionTests(unittest.TestCase):
         manager.forget_account(account.id)
         self.assertIsNone(database.load_token(account.id))
 
+    def test_time_after_a_crash_is_not_counted(self):
+        database = self.open("")
+        account = database.create_account("Main", "login", "pw", [730])
+        with mock.patch("time.time", return_value=1000.0):
+            database.start_boost(account.id)
+        with mock.patch("time.time", return_value=1600.0):
+            database.add_game_seconds(account.id, [730], 600)
+        with mock.patch("time.time", return_value=90000.0):
+            database.recover_interrupted_sessions()
+        self.assertEqual(database.get_account(account.id).total_boost_seconds, 600)
+
     def test_missing_wrong_or_short_key_is_refused(self):
         self.open().close()
         for key in ("", "another-long-passphrase", "short"):

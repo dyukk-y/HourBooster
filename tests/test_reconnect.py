@@ -465,6 +465,26 @@ class KickAndPauseTests(ManagerCase):
                 client.say(EMsg.ClientPlayingSessionState, playing_blocked=False, playing_app=0)
                 self.wait_status(SessionStatus.ACTIVE)
 
+    def test_an_unexpected_error_is_retried_not_fatal(self):
+        failures = []
+
+        def fail_once(client):
+            if not failures:
+                failures.append(1)
+                raise KeyError("odd")
+
+        original = self.manager._activate
+
+        def activate(session, client):
+            fail_once(client)
+            original(session, client)
+
+        with mock.patch.object(self.manager, "_activate", activate):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+        self.assertEqual(len(self.world.clients), 2)
+        self.assertTrue(self.database.get_account(self.account.id).autostart)
+
     def test_first_start_while_another_device_plays_waits_for_it(self):
         self.world.logon_hook = lambda client: client.say(
             EMsg.ClientPlayingSessionState, playing_blocked=True, playing_app=0)

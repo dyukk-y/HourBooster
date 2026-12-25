@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 DIRECTORY_URL = "https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/"
 CONNECT_TIMEOUT = 15
+IDLE_PING = 30.0  # seconds of silence before a ping; as many more without an answer drop the link
 
 
 def client_context() -> SSLContext:
@@ -106,12 +107,22 @@ class WebSocketConnection(Connection):
 
     def _reader_loop(self) -> None:
         buffer = bytearray()
+        pinged = False
         try:
             while True:
                 # recv directly: select() cannot see bytes already buffered inside TLS.
-                data = self.socket.recv(16384)
+                data = None
+                with gevent.Timeout(IDLE_PING, False):
+                    data = self.socket.recv(16384)
+                if data is None:
+                    if pinged:
+                        raise OSError("Steam stopped answering")
+                    pinged = True
+                    self.send_queue.put(Ping())
+                    continue
                 if not data:
                     break
+                pinged = False
                 self._protocol.receive_data(data)
                 for event in self._protocol.events():
                     if isinstance(event, BytesMessage):

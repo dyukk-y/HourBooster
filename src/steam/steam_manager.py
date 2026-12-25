@@ -10,7 +10,7 @@ from typing import Dict, Optional, Tuple
 from steam.client import EResult
 from steam.enums import EPersonaState
 from steam.enums.emsg import EMsg
-from .auth import AuthError, SteamAuth, THROTTLE_DELAY, TokenSteamClient, refresh_token_expiry
+from .auth import MAX_GAMES, AuthError, SteamAuth, THROTTLE_DELAY, TokenSteamClient, refresh_token_expiry
 from .guard import generate_code, seconds_to_next_window, steam_clock
 from .session import (
     AWAITING, LIVE_STATUSES, AuthExpired, Retry, Session, SessionSnapshot, SessionStatus, Stop, StoredToken,
@@ -44,6 +44,7 @@ TRANSIENT_RESULTS = frozenset({
     EResult.ServiceReadOnly, EResult.TryAnotherCM, EResult.RateLimitExceeded,
     EResult.AccountLoginDeniedThrottle,
 })
+UNEXPECTED_RETRIES = 5  # unexplained errors in a row before the account is stopped
 THROTTLED_RESULTS = frozenset({EResult.RateLimitExceeded, EResult.AccountLoginDeniedThrottle})
 FATAL_RESULTS = frozenset({
     EResult.Banned, EResult.AccountNotFound, EResult.AccountDisabled, EResult.AccountLockedDown,
@@ -250,6 +251,7 @@ class SteamSessionManager:
                     session.counted_at = time.monotonic()
                     session.status = SessionStatus.ACTIVE
                     session.error = ""
+                    session.sent_games = ()  # the hold loop reports them again
 
     def _resume_games(self, session: Session, client: TokenSteamClient) -> None:
         now = time.monotonic()
@@ -276,7 +278,8 @@ class SteamSessionManager:
             if phase >= ROTATION_SECONDS * account.others_percent / 100:
                 others = ()
             games = (account.priority_game,) + others
-        return games, account.custom_game_name
+        limit = MAX_GAMES - (1 if account.custom_game_name else 0)
+        return games[:limit], account.custom_game_name
 
     def _send_status(self, session: Session, client: TokenSteamClient) -> None:
         session.sent_online = session.account.online
@@ -431,6 +434,7 @@ class SteamSessionManager:
     def _supervise(self, session: Session) -> None:
         strikes = 0   # consecutive failed attempts, or short-lived connections
         delay = 0.0
+        errors = 0
         while True:
             self._pause(session, delay)
             try:
@@ -440,18 +444,35 @@ class SteamSessionManager:
                 self._attempt_failed(session, retry.reason)
                 delay = max(self._backoff(strikes), retry.min_delay)
                 continue
+            except (Stop, AuthError):
+                raise
+            except Exception as error:
+                errors, strikes = errors + 1, strikes + 1
+                delay = self._unexpected(session, error, errors, strikes)
+                continue
 
             connected_at = time.monotonic()
             self._recovered(session)
             reason = None
+            failure = None
             try:
                 self._hold(session, client)
                 reason = session.logoff_result
+            except (Stop, AuthError):
+                raise
+            except Exception as error:
+                failure = error
             finally:
                 self._dispose(client)
                 with self._lock:
-                    self._end_boost(session)
                     session.client = None
+                    self._end_boost(session)
+            if failure is not None:
+                errors, strikes = errors + 1, strikes + 1
+                delay = self._unexpected(session, failure, errors, strikes)
+                continue
+            if time.monotonic() - connected_at >= STABLE_AFTER:
+                errors = 0
             self._check_cancel(session)
             if reason is not None and reason in KICKED_RESULTS:
                 strikes = 0
@@ -461,6 +482,15 @@ class SteamSessionManager:
             strikes = 0 if time.monotonic() - connected_at >= STABLE_AFTER else strikes + 1
             self._connection_lost(session, reason)
             delay = RECONNECT_FIRST_DELAY if strikes == 0 else self._backoff(strikes)
+
+    def _unexpected(self, session: Session, error: Exception, errors: int, strikes: int) -> float:
+        """The delay before the next try; gives the error up after too many in a row."""
+        if errors > UNEXPECTED_RETRIES:
+            raise error
+        # Only the type: messages may carry HTTP payloads or credentials.
+        logger.error(t("steam.log.session_error", account=session.account.id, error=type(error).__name__))
+        self._attempt_failed(session, type(error).__name__)
+        return self._backoff(strikes)
 
     @staticmethod
     def _backoff(strikes: int) -> float:
@@ -608,6 +638,8 @@ class SteamSessionManager:
                 break
             if result in FATAL_RESULTS:
                 raise AuthError(Text("steam.session.account_denied", name=result.name, code=int(result)))
+            if result in KICKED_RESULTS or result == EResult.AlreadyLoggedInElsewhere:
+                raise Retry(Text("steam.retry.unavailable", name=result.name), KICKED_DELAY)
             if result in TRANSIENT_RESULTS:
                 raise Retry(Text("steam.retry.unavailable", name=result.name),
                              THROTTLE_DELAY if result in THROTTLED_RESULTS else 0.0)

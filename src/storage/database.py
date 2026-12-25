@@ -355,6 +355,8 @@ class Database:
                 "ON CONFLICT(account_id, app_id) DO UPDATE SET seconds = seconds + excluded.seconds",
                 [(int(account_id), int(app_id), float(seconds)) for app_id in app_ids],
             )
+            # Proof of life: after a crash the boost is closed here, not at the restart.
+            self._connection.execute("UPDATE accounts SET updated_at = ? WHERE id = ?", (self._now(), int(account_id)))
 
     def game_hours(self, account_id: int) -> Dict[int, Tuple[float, float, float]]:
         """App ID -> (seconds boosted, seconds done towards the goal, goal length); no goal is length 0."""
@@ -543,10 +545,10 @@ class Database:
     def recover_interrupted_sessions(self, now: Optional[int] = None) -> int:
         with self._lock:
             rows = self._connection.execute(
-                "SELECT id FROM accounts WHERE active_since IS NOT NULL"
+                "SELECT id, updated_at FROM accounts WHERE active_since IS NOT NULL"
             ).fetchall()
         for row in rows:
-            self.stop_boost(int(row["id"]), now)
+            self.stop_boost(int(row["id"]), row["updated_at"] if now is None else now)
         return len(rows)
 
     def get_setting(self, key: str) -> Optional[str]:
