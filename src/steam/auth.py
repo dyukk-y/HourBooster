@@ -172,7 +172,8 @@ class TokenSteamClient(SteamClient):
             return result
         self.username = username
         message = MsgProto(EMsg.ClientLogon)
-        message.header.steamid = SteamID(steam_id)
+        # ValvePython's normal login uses a generic Individual/Public header SteamID.
+        message.header.steamid = SteamID(type='Individual', universe='Public')
         # Match ValvePython's regular SteamClient.login() handshake fields.
         message.body.account_name = username
         message.body.obfuscated_private_ip.v4 = ip4_to_int(self.connection.local_address) ^ 0xF00DBAAD
@@ -183,6 +184,7 @@ class TokenSteamClient(SteamClient):
         message.body.should_remember_password = False
         message.body.supports_rate_limit_response = True
         message.body.chat_mode = self.chat_mode
+        message.body.eresult_sentryfile = EResult.FileNotFound
         message.body.access_token = refresh_token
         self.send(message)
         response = self.wait_msg(EMsg.ClientLogOnResponse, timeout=30)
