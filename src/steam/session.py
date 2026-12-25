@@ -8,7 +8,7 @@ from typing import List, Optional
 
 from ..storage import Account
 from .auth import TokenSteamClient
-from .jobs import AchievementJob, CardFarm
+from .jobs import AchievementJob, Bonuses, CardFarm
 
 
 class SessionStatus:
@@ -87,6 +87,8 @@ class Session:
     codes: queue.Queue = field(default_factory=queue.Queue)  # (code, is_auto)
     farm: CardFarm = field(default_factory=CardFarm)
     job: Optional[AchievementJob] = None
+    bonuses: Bonuses = field(default_factory=Bonuses)
+    bonus_failed: frozenset = frozenset()  # chores that failed last time: the owner hears it once
 
     @property
     def interactive(self) -> bool:

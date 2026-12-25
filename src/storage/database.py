@@ -14,6 +14,13 @@ from ..steam.guard import normalize_shared_secret
 from .crypto import MIN_PASSPHRASE, PREFIX, SecretBox
 
 SECRET_SETTINGS = ("telegram_token",)
+ACCOUNT_OPTIONS = {  # column -> SQL type; added to older databases on start
+    "achievement_skip": "TEXT NOT NULL DEFAULT ''",
+    "achievement_speed": "INTEGER NOT NULL DEFAULT 1",
+    "sticker": "INTEGER NOT NULL DEFAULT 0",
+    "free_games": "INTEGER NOT NULL DEFAULT 0",
+    "craft_badges": "INTEGER NOT NULL DEFAULT 0",
+}
 
 
 class StorageError(ValueError):
@@ -39,6 +46,11 @@ class Account:
     online: bool = False  # show the account to friends as online
     farm_cards: bool = False
     achievement_job: str = ""  # "all" or App IDs while achievements are being unlocked
+    achievement_skip: tuple = ()  # App IDs whose achievements are never touched
+    achievement_speed: int = 1  # 0 slow, 1 usual, 2 fast
+    sticker: bool = False  # take the free item of a seasonal sale
+    free_games: bool = False  # add paid games that are free to keep
+    craft_badges: bool = False
 
 
 @dataclass(frozen=True)
@@ -179,6 +191,9 @@ class Database:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN farm_cards INTEGER NOT NULL DEFAULT 0")
         if "achievement_job" not in columns:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN achievement_job TEXT NOT NULL DEFAULT ''")
+        for column, kind in ACCOUNT_OPTIONS.items():
+            if column not in columns:
+                self._connection.execute("ALTER TABLE accounts ADD COLUMN {0} {1}".format(column, kind))
         self._connection.commit()
 
     @property
@@ -292,6 +307,11 @@ class Database:
             online=bool(row["online"]),
             farm_cards=bool(row["farm_cards"]),
             achievement_job=str(row["achievement_job"]),
+            achievement_skip=tuple(int(app_id) for app_id in row["achievement_skip"].split(",") if app_id),
+            achievement_speed=int(row["achievement_speed"]),
+            sticker=bool(row["sticker"]),
+            free_games=bool(row["free_games"]),
+            craft_badges=bool(row["craft_badges"]),
         )
 
     @staticmethod
@@ -365,6 +385,17 @@ class Database:
     def set_achievement_job(self, account_id: int, value: str) -> None:
         with self._lock, self._connection:
             self._connection.execute("UPDATE accounts SET achievement_job = ? WHERE id = ?", (value, int(account_id)))
+
+    def set_option(self, account_id: int, name: str, value: object) -> Optional[Account]:
+        """Change one of ACCOUNT_OPTIONS; a sequence is stored as a comma-separated list."""
+        if name not in ACCOUNT_OPTIONS:
+            raise StorageError(t("core.storage.field.unknown"))
+        if isinstance(value, (list, tuple)):
+            value = ",".join(str(int(item)) for item in value)
+        with self._lock, self._connection:
+            self._connection.execute("UPDATE accounts SET {0} = ? WHERE id = ?".format(name), (
+                value if isinstance(value, str) else int(value), int(account_id)))
+        return self.get_account(account_id)
 
     def add_game_seconds(self, account_id: int, app_ids: Sequence[int], seconds: float) -> None:
         with self._lock, self._connection:

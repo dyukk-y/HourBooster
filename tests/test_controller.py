@@ -97,6 +97,40 @@ class GamePickerTests(ControllerCase):
     def message(self, text):
         return types.SimpleNamespace(text=text, chat=types.SimpleNamespace(id=1), delete=mock.AsyncMock())
 
+    async def test_achievement_settings_and_left_out_games(self):
+        account = self.account.id
+        await self.press("ach:{0}:0".format(account))
+        self.assertIn(i18n.t("bot.ach.start_first"), self.last_screen()[0])
+        await self.press("achspeed:{0}:2:0".format(account))
+        self.assertIn("✅ " + i18n.t("bot.ach.speed.2"), self.last_screen()[1])
+
+        await self.press("skips:{0}:0".format(account))
+        await self.controller.skips_input(self.message("https://store.steampowered.com/app/440/x/"), self.state)
+        with mock.patch.object(self.controller.game_names, "search", mock.AsyncMock(return_value=[(570, "Dota 2")])):
+            await self.controller.skips_input(self.message("dota"), self.state)
+        self.assertIn("🚫 Dota 2", self.last_screen()[1])
+        await self.press("skipadd:{0}:570:0".format(account))
+        await self.press("skipdel:{0}:440:0".format(account))
+        saved = self.database.get_account(account)
+        self.assertEqual((saved.achievement_skip, saved.achievement_speed), ((570,), 2))
+        self.assertEqual(saved.games, (730,))
+
+    async def test_unlocking_can_be_limited_to_the_chosen_games(self):
+        with mock.patch.object(self.sessions, "start_achievements", return_value=True) as start:
+            for data, games in (("achlist:{0}:0", [730]), ("achgo:{0}:0", None), ("achone:{0}:440:0", [440])):
+                await self.press(data.format(self.account.id))
+                start.assert_called_with(self.account.id, games)
+
+    async def test_bonuses_are_off_until_switched_on(self):
+        account = self.account.id
+        await self.press("bonuses:{0}:0".format(account))
+        self.assertFalse(any(text.startswith("✅") for text in self.last_screen()[1]))
+        await self.press("bonus:{0}:free_games:0".format(account))
+        self.assertIn("✅ " + i18n.t("bot.bonus.free_games"), self.last_screen()[1])
+        await self.press("bonus:{0}:password:0".format(account))  # not a bonus: nothing happens
+        saved = self.database.get_account(account)
+        self.assertEqual((saved.sticker, saved.free_games, saved.craft_badges), (False, True, False))
+
     async def press(self, data):
         await self.controller.handle_callback(self.callback(data), self.state)
 

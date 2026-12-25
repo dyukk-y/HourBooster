@@ -63,6 +63,8 @@ flowchart TD
 
 "Farm cards" runs the games that still have card drops: up to 3 hours together with your own games, then one at a time. Several running games give almost no cards, so the bot alternates: half an hour of cards, half an hour of hours in your games. "Achievements" unlocks them gradually, one every 20–60 minutes while the game runs, in one game or all owned games in turn, and carries on after a restart. Server-protected achievements cannot be unlocked. Both features break Steam rules: use at your own risk.
 
+**🎁 Bonuses** (off until you turn them on): the daily sticker of a seasonal sale, paid games that are free to keep, and badges from complete sets of ordinary cards (the cards are spent). Achievements have a speed setting and a list of games to leave out.
+
 ## 🔐 Encryption
 
 Set the `SECRET_KEY` environment variable (a random string of 16+ characters). Passwords, `shared_secret` and the Telegram token are then stored encrypted, and the Steam login token survives restarts. Without this key the database cannot be read: if it is lost, delete the database and add the accounts again.

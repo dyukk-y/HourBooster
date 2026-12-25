@@ -16,7 +16,8 @@ CARD_CHECK_SECONDS = 600.0
 RETRY_SECONDS = 300.0
 SCAN_PAUSE = 3.0             # between games that have nothing to unlock
 FIRST_UNLOCK = (300.0, 1200.0)   # play a game this long before its first achievement
-NEXT_UNLOCK = (1200.0, 3600.0)   # then one achievement every so often
+NEXT_UNLOCK = ((3600.0, 10800.0), (1200.0, 3600.0), (300.0, 1200.0))  # then one every so often: slow, usual, fast
+BONUS_SECONDS = 6 * 3600.0
 ACHIEVEMENT_FAILURES = 5     # in a row: something is wrong, stop
 CARD_WARMUP_MINUTES = 180    # accounts with restricted drops get none before this
 
@@ -113,6 +114,7 @@ class AchievementJob:
         self.total = len(self.queue or ())
         self.done = self.unlocked = self.protected = self.failed = 0
         self.playing = 0  # the App ID that should be running now
+        self._speed = 1
         self._failures = 0
         self._call: Optional[_Call] = None
         self._app = 0
@@ -126,7 +128,7 @@ class AchievementJob:
         if self.playing:
             self._next = max(self._next, time.monotonic() + FIRST_UNLOCK[0])
 
-    def step(self, client, steam_id: int, running: tuple = ()) -> Optional[str]:
+    def step(self, client, steam_id: int, running: tuple = (), skip: tuple = (), speed: int = 1) -> Optional[str]:
         """"done", "failed" (gave up) or None. ``running`` is what Steam was told is being played."""
         if self._call is not None and self._call.client is not client:
             self._call = None  # reconnected: ask again
@@ -138,6 +140,16 @@ class AchievementJob:
         if self.queue is None:
             self._call = _Call(client, library.owned_games, steam_id)
             return None
+        if speed != self._speed:
+            self._speed = speed
+            if self.playing:
+                self._next = min(self._next, time.monotonic() + random.uniform(*NEXT_UNLOCK[speed]))
+        if any(app in skip for app in self.queue):
+            self.queue = [app for app in self.queue if app not in skip]
+            self.total = self.done + len(self.queue)
+            if self.playing in skip:
+                self.playing = 0
+                self._next = 0.0
         if not self.queue:
             return "done"
         if self.playing and self.playing not in running:
@@ -172,7 +184,7 @@ class AchievementJob:
             else:
                 self._finish_game(protected, now + SCAN_PAUSE)
         elif unlocked and left:
-            self._next = now + random.uniform(*NEXT_UNLOCK)
+            self._next = now + random.uniform(*NEXT_UNLOCK[self._speed])
         else:  # finished, or Steam refused: either way move on
             self._finish_game(protected, now + random.uniform(*FIRST_UNLOCK))
         return None
@@ -184,3 +196,39 @@ class AchievementJob:
         self.protected += protected
         self.playing = 0
         self._next = next_at
+
+
+def _bonus_access(client, steam_id: int, refresh_token: str):
+    return library.access_token(client, steam_id, refresh_token), library.owned_games(client, steam_id, True)
+
+
+class Bonuses:
+    """Sale sticker, free-to-keep games and badges: a check every few hours."""
+
+    def __init__(self) -> None:
+        self._next = 0.0
+        self._call: Optional[_Call] = None
+        self._future = None
+
+    def step(self, client, steam_id: int, refresh_token: str, wanted: tuple) -> Optional[dict]:
+        """{chore: result} once a check is over; a failed chore is None."""
+        now = time.monotonic()
+        if self._future is not None:
+            if not self._future.done():
+                return None
+            future, self._future = self._future, None
+            results = future.result()
+        else:
+            if self._call is None or self._call.client is not client:
+                self._call = _Call(client, _bonus_access, steam_id, refresh_token) if now >= self._next else None
+                return None
+            if not self._call.task.ready():
+                return None
+            (access, error), self._call = self._call.task.value, None
+            if error is None:
+                self._future = web.submit(library.bonuses, steam_id, access[0], wanted, tuple(access[1]))
+                return None
+            logger.warning("Bonuses: no web access: %s", type(error).__name__)
+            results = {name: None for name in wanted}
+        self._next = now + (RETRY_SECONDS * 12 if None in results.values() else BONUS_SECONDS)
+        return results

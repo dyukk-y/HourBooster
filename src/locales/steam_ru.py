@@ -79,4 +79,11 @@ MESSAGES = {
     'steam.alert.cards_failed': 'Не получилось прочитать список карточек. Попробую ещё раз через 5 минут.',
     'steam.alert.achievements_done': 'Достижения готовы. Игр: {done}/{total}, открыто: {unlocked}, защищено: {protected}, ошибок: {failed}.',
     'steam.alert.achievements_failed': 'Открытие достижений остановлено из-за ошибок. Игр: {done}/{total}, открыто: {unlocked}, ошибок: {failed}.',
+    'steam.alert.sticker': 'Забрал бесплатный стикер распродажи.',
+    'steam.alert.free_games': 'Добавил в библиотеку бесплатно: {names}.',
+    'steam.alert.badges': 'Сделал значков: {count}.',
+    'steam.alert.bonus_failed': 'Не получилось: {names}. Попробую ещё раз через час.',
+    'steam.bonus.sticker': 'стикер',
+    'steam.bonus.free_games': 'раздачи игр',
+    'steam.bonus.craft_badges': 'значки',
 }

@@ -9,7 +9,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..i18n import get_language, other_language, t
 from ..storage import Account, AccountStats
-from ..steam.steam_manager import SessionSnapshot, SessionStatus
+from ..steam.steam_manager import BONUSES, SessionSnapshot, SessionStatus
 
 PAGE_SIZE = 6
 # Offered as one-tap buttons while the list is being filled.
@@ -140,6 +140,7 @@ def account_keyboard(account_id: int, snapshot: SessionSnapshot, page: int,
         [_button(t("bot.button.online" if online else "bot.button.invisible"), "online:" + suffix)],
         [_button(t("bot.button.cards_on" if farm else "bot.button.cards_off"), "farm:" + suffix),
          _button(t("bot.button.achievements"), "ach:" + suffix)],
+        [_button(t("bot.button.bonuses"), "bonuses:" + suffix)],
         [_button(t("bot.button.edit"), "edit:" + suffix), _button(t("bot.button.delete"), "delete:" + suffix)],
         [_button(t("bot.button.all_accounts"), "home:{0}".format(page))],
     ])
@@ -265,19 +266,21 @@ def achievements_line(progress: tuple) -> str:
     return t("bot.ach.progress", done=done, total=total, unlocked=unlocked, protected=protected, failed=failed)
 
 
-def achievements_text(title: str, snapshot: SessionSnapshot, note: str = "") -> str:
+def achievements_text(title: str, snapshot: SessionSnapshot, note: str = "", speed: int = 1,
+                      skipped: int = 0) -> str:
     text = "<h3>{0}</h3>\n{1}\n".format(t("bot.ach.title", title=html.escape(title)), t("bot.ach.help"))
+    text += t("bot.ach.settings", speed=t("bot.ach.speed.{0}".format(speed)), skipped=skipped) + "\n"
     if snapshot.achievements:
         text += achievements_line(snapshot.achievements) + "\n"
     elif snapshot.status not in (SessionStatus.ACTIVE, SessionStatus.PAUSED):
-        note = t("bot.ach.start_first")
+        note = note or t("bot.ach.start_first")
     if note:
         text += "<blockquote>{0}</blockquote>".format(note)
     return text
 
 
 def achievements_keyboard(account_id: int, page: int, snapshot: SessionSnapshot, games: list,
-                          confirm: bool = False) -> InlineKeyboardMarkup:
+                          confirm: bool = False, speed: int = 1) -> InlineKeyboardMarkup:
     suffix = "{0}:{1}".format(account_id, page)
     rows = []
     if snapshot.achievements:
@@ -287,9 +290,44 @@ def achievements_keyboard(account_id: int, page: int, snapshot: SessionSnapshot,
             rows.append([_button(t("bot.button.ach_confirm"), "achgo:" + suffix, "danger")])
         else:
             rows.append([_button(t("bot.button.ach_all"), "achall:" + suffix, "primary")])
+            rows.append([_button(t("bot.button.ach_chosen", count=len(games)), "achlist:" + suffix, "primary")])
             rows.extend([_button("🏆 " + _game_name(name, 30), "achone:{0}:{1}:{2}".format(account_id, app_id, page))]
                         for app_id, name in games)
+    rows.append([_button(("✅ " if value == speed else "") + t("bot.ach.speed.{0}".format(value)),
+                         "achspeed:{0}:{1}:{2}".format(account_id, value, page)) for value in (0, 1, 2)])
+    rows.append([_button(t("bot.button.ach_skip"), "skips:" + suffix)])
     rows.append([_button(t("bot.button.back"), "account:" + suffix)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def skips_text(title: str, games: list, names: Dict[int, str], note: str = "") -> str:
+    text = "<h3>{0}</h3>\n{1}\n".format(t("bot.skip.title", title=html.escape(title)), t("bot.skip.help"))
+    if games:
+        text += "<ul>\n" + "".join("<li>{0}</li>\n".format(html.escape(_game_name(
+            names.get(app_id, "App {0}".format(app_id))))) for app_id in games) + "</ul>\n"
+    if note:
+        text += "<blockquote>{0}</blockquote>".format(note)
+    return text
+
+
+def skips_keyboard(account_id: int, page: int, games: list, names: Dict[int, str],
+                   found: list) -> InlineKeyboardMarkup:
+    rows = [[_button("🚫 " + _game_name(name), "skipadd:{0}:{1}:{2}".format(account_id, app_id, page), "success")]
+            for app_id, name in found if app_id not in games]
+    rows.extend([_button("✖️ " + _game_name(names.get(app_id, str(app_id)), 30),
+                         "skipdel:{0}:{1}:{2}".format(account_id, app_id, page))] for app_id in games)
+    rows.append([_button(t("bot.button.back"), "ach:{0}:{1}".format(account_id, page))])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def bonuses_text(account: Account) -> str:
+    return "<h3>{0}</h3>\n{1}".format(t("bot.bonus.title", title=html.escape(account.title)), t("bot.bonus.help"))
+
+
+def bonuses_keyboard(account: Account, page: int) -> InlineKeyboardMarkup:
+    rows = [[_button(("✅ " if getattr(account, name) else "▫️ ") + t("bot.bonus." + name),
+                     "bonus:{0}:{1}:{2}".format(account.id, name, page))] for name in BONUSES]
+    rows.append([_button(t("bot.button.back"), "account:{0}:{1}".format(account.id, page))])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

@@ -79,4 +79,11 @@ MESSAGES = {
     'steam.alert.cards_failed': 'Could not read the list of card drops. I will try again in 5 minutes.',
     'steam.alert.achievements_done': 'Achievements finished. Games: {done}/{total}, unlocked: {unlocked}, protected: {protected}, errors: {failed}.',
     'steam.alert.achievements_failed': 'Unlocking stopped because of errors. Games: {done}/{total}, unlocked: {unlocked}, errors: {failed}.',
+    'steam.alert.sticker': 'Took the free sale sticker.',
+    'steam.alert.free_games': 'Added to the library for free: {names}.',
+    'steam.alert.badges': 'Badges crafted: {count}.',
+    'steam.alert.bonus_failed': 'Did not work: {names}. I will try again in an hour.',
+    'steam.bonus.sticker': 'sticker',
+    'steam.bonus.free_games': 'game giveaways',
+    'steam.bonus.craft_badges': 'badges',
 }

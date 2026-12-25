@@ -19,7 +19,7 @@ from ..steam.auth import MAX_GAMES
 from ..steam.guard import (
     GuardSecretError, code_seconds_left, generate_code, parse_mafile, resolve_shared_secret, steam_clock,
 )
-from ..steam.steam_manager import LIVE_STATUSES, SessionStatus, SteamSessionManager
+from ..steam.steam_manager import BONUSES, LIVE_STATUSES, SessionStatus, SteamSessionManager
 from ..steam.game_names import GameNames
 from .commands import set_bot_commands
 from .single_message import SingleMessageUI
@@ -29,6 +29,8 @@ from .ui import (
     account_keyboard,
     achievements_keyboard,
     achievements_text,
+    bonuses_keyboard,
+    bonuses_text,
     account_text,
     code_keyboard,
     code_text,
@@ -40,6 +42,8 @@ from .ui import (
     games_keyboard,
     games_text,
     import_keyboard,
+    skips_keyboard,
+    skips_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,8 +52,10 @@ MAX_GUARD_FILE_BYTES = 64 * 1024
 MAX_IMPORT_LINES = 15
 CODE_VIEW_SECONDS = 300
 LIVE_REFRESH_SECONDS = 5
+MAX_SKIPS = 50
 LIVE_FIELDS = ("title", "custom_game_name")  # safe to change while the account runs
-NAMED_ACTIONS = ("field", "gadd", "gdel", "gpri", "gshare", "goal", "achone")  # their callback data carries an argument before the page
+NAMED_ACTIONS = ("field", "gadd", "gdel", "gpri", "gshare", "goal", "achone", "achspeed", "skipadd", "skipdel",
+                 "bonus")  # their callback data carries an argument before the page
 STORE_LINK = re.compile(r"(?:store\.steampowered\.com|steamcommunity\.com)/app/(\d+)")
 ID_LIST = re.compile(r"[\d\s,;]+")
 
@@ -102,6 +108,7 @@ class BoosterController:
         self.router.message.register(self.games_input, AccountForm.games)
         self.router.message.register(self.edit_value, AccountForm.edit_value)
         self.router.message.register(self.goal_input, AccountForm.goal)
+        self.router.message.register(self.skips_input, AccountForm.skips)
         self.router.message.register(self.import_mafiles, AccountForm.import_mafiles)
         self.router.message.register(self.guard_code, GuardCode.waiting)
         self.router.message.register(self.unknown_message, StateFilter(None))
@@ -198,6 +205,13 @@ class BoosterController:
             "achgo": self._achievements_screen,
             "achone": self._achievements_screen,
             "achstop": self._achievements_screen,
+            "achlist": self._achievements_screen,
+            "achspeed": self._achievements_screen,
+            "skips": self.change_skips,
+            "skipadd": self.change_skips,
+            "skipdel": self.change_skips,
+            "bonuses": self.change_bonus,
+            "bonus": self.change_bonus,
             "start": lambda chat, call, state: self.start_account(chat, call.account_id, call.page, state),
             "guard": lambda chat, call, state: self.prompt_guard(chat, call.account_id, call.page, state),
             "stop": lambda chat, call, state: self.stop_account(chat, call.account_id, call.page),
@@ -229,7 +243,8 @@ class BoosterController:
         """Leave a form; when it belonged to a login that waits for a code, cancel that login too."""
         data = await state.get_data()
         # Leaving the game picker or the goal prompt stops nothing.
-        picking = await state.get_state() in (AccountForm.games.state, AccountForm.goal.state)
+        picking = await state.get_state() in (
+            AccountForm.games.state, AccountForm.goal.state, AccountForm.skips.state)
         await state.clear()
         page = self._page(data.get("page"))
         account_id = None
@@ -508,8 +523,13 @@ class BoosterController:
     async def _achievements_screen(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
         await state.clear()
         note = ""
-        if call.action == "achgo" or (call.action == "achone" and call.arg.isdigit()):
-            app_ids = [int(call.arg)] if call.action == "achone" else None
+        account = self.database.get_account(call.account_id)
+        if account is not None and call.action == "achspeed" and call.arg in ("0", "1", "2"):
+            self.sessions.update_live(self.database.set_option(account.id, "achievement_speed", int(call.arg)))
+        elif account is not None and (call.action in ("achgo", "achlist")
+                                      or (call.action == "achone" and call.arg.isdigit())):
+            app_ids = {"achone": [int(call.arg)] if call.arg else None,
+                       "achlist": list(account.games)}.get(call.action)
             if not self.sessions.start_achievements(call.account_id, app_ids):
                 note = t("bot.ach.busy")
         elif call.action == "achstop":
@@ -531,9 +551,10 @@ class BoosterController:
             note = t("bot.ach.confirm")
         await self.ui.show_for_chat(
             chat_id,
-            achievements_text(account.title, snapshot, note),
+            achievements_text(account.title, snapshot, note, account.achievement_speed, len(account.achievement_skip)),
             achievements_keyboard(account.id, page, snapshot,
-                                  [(game, names.get(game, str(game))) for game in account.games], confirm),
+                                  [(game, names.get(game, str(game))) for game in account.games], confirm,
+                                  account.achievement_speed),
         )
         if start_refresh and snapshot.achievements:
             self.ui.start_live_refresh(
@@ -541,6 +562,63 @@ class BoosterController:
                 interval=LIVE_REFRESH_SECONDS)
         elif not snapshot.achievements:
             self.ui.stop_live_refresh(chat_id)
+
+    # ------------------------------------------- games without achievements
+
+    async def _render_skips(self, chat_id: int, account_id: int, page: int, found: Optional[list] = None,
+                            note: str = "") -> None:
+        account = self.database.get_account(account_id)
+        if account is None:
+            await self.render_home(chat_id, page, True)
+            return
+        games = list(account.achievement_skip)
+        names = await self.game_names.get_names(games)
+        if self.ui.is_current_screen(chat_id):
+            await self.ui.show_for_chat(chat_id, skips_text(account.title, games, names, note),
+                                        skips_keyboard(account.id, page, games, names, found or []))
+
+    def _set_skips(self, account_id: int, add: list, remove: Optional[int] = None) -> str:
+        """Returns the note to show."""
+        account = self.database.get_account(account_id)
+        if account is None:
+            return ""
+        games = [game for game in dict.fromkeys(list(account.achievement_skip) + add) if game != remove]
+        if len(games) > MAX_SKIPS:
+            return t("bot.skip.limit", max=MAX_SKIPS)
+        self.sessions.update_live(self.database.set_option(account_id, "achievement_skip", games))
+        return ""
+
+    async def change_skips(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        await state.clear()
+        await state.set_state(AccountForm.skips)
+        await state.update_data(account_id=call.account_id, page=call.page)
+        note = ""
+        if call.arg.isdigit():
+            app_id = int(call.arg)
+            note = self._set_skips(call.account_id, [app_id] if call.action == "skipadd" else [],
+                                   app_id if call.action == "skipdel" else None)
+        await self._render_skips(chat_id, call.account_id, call.page, note=note)
+
+    async def skips_input(self, message: Message, state: FSMContext) -> None:
+        text = (message.text or "").strip()
+        await self._delete_input(message)
+        data = await state.get_data()
+        account_id, page = int(data.get("account_id") or 0), self._page(data.get("page"))
+        app_ids, found, note = await self._find_games(text)
+        if app_ids:
+            note = self._set_skips(account_id, app_ids)
+        await self._render_skips(self._chat_id(message), account_id, page, found, note)
+
+    async def change_bonus(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        await state.clear()
+        account = self.database.get_account(call.account_id)
+        if account is None:
+            await self.render_home(chat_id, call.page, True)
+            return
+        if call.action == "bonus" and call.arg in BONUSES:
+            self.sessions.set_bonus(account.id, call.arg, not getattr(account, call.arg))
+            account = self.database.get_account(account.id)
+        await self.ui.show_for_chat(chat_id, bonuses_text(account), bonuses_keyboard(account, call.page))
 
     async def ask_goal(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
         account = self.database.get_account(call.account_id)
@@ -584,13 +662,19 @@ class BoosterController:
         chat_id = self._chat_id(message)
         data = await state.get_data()
         account_id, page = int(data.get("account_id") or 0), self._page(data.get("page"))
+        app_ids, found, note = await self._find_games(text)
+        if app_ids:
+            note = await self._add_games(account_id, app_ids, state)
+        if self.ui.is_current_screen(chat_id):
+            await self._render_games(chat_id, account_id, page, state, found, note)
+
+    async def _find_games(self, text: str):
+        """(App IDs given outright, search results, note) for a typed name, link or list of IDs."""
         found, note = [], ""
         app_ids = [int(value) for value in STORE_LINK.findall(text)]
         if not app_ids and ID_LIST.fullmatch(text):
             app_ids = [int(value) for value in re.findall(r"\d+", text) if 0 < int(value) < 2 ** 31]
-        if app_ids:
-            note = await self._add_games(account_id, app_ids, state)
-        elif len(text) >= 2:
+        if not app_ids and len(text) >= 2:
             found = await self.game_names.search(text[:64])
             if found is None:
                 note, found = t("bot.games.search_failed"), []
@@ -598,8 +682,7 @@ class BoosterController:
                 note = t("bot.games.not_found", query=html.escape(text[:64]))
             else:
                 note = t("bot.games.found")
-        if self.ui.is_current_screen(chat_id):
-            await self._render_games(chat_id, account_id, page, state, found, note)
+        return app_ids, found, note
 
     async def finish_games(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
         if not call.account_id:

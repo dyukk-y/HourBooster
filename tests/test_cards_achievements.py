@@ -91,7 +91,7 @@ class JobTests(ManagerCase):
         for patch in (mock.patch.object(steam_manager, "TokenSteamClient", Yielding),
                       mock.patch.object(jobs, "SCAN_PAUSE", 0.0),
                       mock.patch.object(jobs, "FIRST_UNLOCK", (0.05, 0.05)),
-                      mock.patch.object(jobs, "NEXT_UNLOCK", (0.05, 0.05)),
+                      mock.patch.object(jobs, "NEXT_UNLOCK", ((0.05, 0.05),) * 3),
                       mock.patch.object(jobs, "CARD_CHECK_SECONDS", 0.1)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -143,6 +143,104 @@ class JobTests(ManagerCase):
             self.start()
             self.wait_status(SessionStatus.ACTIVE)
             self.wait_for(lambda: not self.database.get_account(self.account.id).achievement_job, "job end")
+
+    def test_left_out_games_are_not_touched(self):
+        self.database.set_option(self.account.id, "achievement_skip", [20])
+        self.account = self.database.get_account(self.account.id)
+        visited = []
+
+        def unlock(client, steam_id, app_id, limit):
+            visited.append(app_id)
+            return 0, 0, 0
+
+        with mock.patch.object(library, "owned_games", lambda *a: {20: 0, 10: 5}), \
+                mock.patch.object(achievements, "unlock", unlock):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            self.manager.start_achievements(self.account.id)
+            self.wait_for(lambda: self.manager.get_snapshot(self.account.id).achievements is None, "job end")
+        self.assertEqual(visited, [10])
+
+    def test_bonuses_run_only_when_wanted_and_report(self):
+        asked = []
+
+        def bonuses(steam_id, token, wanted, owned):
+            asked.append((wanted, owned))
+            return {"free_games": ["Some Game"], "craft_badges": None}
+
+        with mock.patch.object(library, "access_token", lambda *a: "web"), \
+                mock.patch.object(library, "owned_games", lambda *a: {5: 1}), \
+                mock.patch.object(library, "bonuses", bonuses):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            time.sleep(0.1)
+            self.assertEqual(asked, [])
+            self.database.set_option(self.account.id, "craft_badges", True)
+            self.manager.set_bonus(self.account.id, "free_games", True)
+            self.wait_for(lambda: self.manager.alerts.qsize() == 2, "two alerts")
+        self.assertEqual(asked, [(("free_games", "craft_badges"), (5,))])
+        self.assertIn("Some Game", self.drain_alerts()[0][2])
+
+
+class FakeWeb:
+    """Answers requests by the end of the path and records what was posted."""
+
+    def __init__(self, answers):
+        self.answers, self.posted = answers, []
+        self.cookies = library._web(1, "x").cookies
+
+    def get(self, url, **kwargs):
+        return self.answer(url)
+
+    def post(self, url, **kwargs):
+        self.posted.append((url, kwargs.get("data")))
+        return self.answer(url)
+
+    def answer(self, url):
+        body = next(value for key, value in self.answers.items() if key in url)
+        return mock.Mock(ok=True, status_code=200, text=body, json=lambda: body)
+
+
+class BonusWebTests(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch.object(library, "WEB_PAUSE", 0)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_only_a_paid_game_given_away_is_added(self):
+        def details(kind, price=0, saving="-100% ", licence=True):
+            return {"type": kind, "name": "N", "package_groups": [{"subs": [
+                {"packageid": 1, "percent_savings_text": " ", "price_in_cents_with_discount": 699, "is_free_license": False},
+                {"packageid": 77, "percent_savings_text": saving, "price_in_cents_with_discount": price,
+                 "is_free_license": licence}]}]}
+
+        self.assertEqual(library.giveaway_package(details("game")), 77)
+        self.assertIsNone(library.giveaway_package(details("dlc")))
+        self.assertIsNone(library.giveaway_package(details("game", 599, "-80% ", False)))
+
+        rows = "".join('<a href="#" data-ds-appid="{0}"><div data-price-final="0" data-discount="{1}"></div></a>'.format(
+            app, discount) for app, discount in ((10, 100), (20, 100), (30, 80)))
+        http = FakeWeb({"search/results": {"results_html": rows}, "addfreelicense": [],
+                        "appdetails": {"20": {"success": True, "data": details("game")}}})
+        self.assertEqual(library.claim_giveaways(http, {10}), ["N"])
+        (url, data), = http.posted
+        self.assertTrue(url.endswith("/addfreelicense/77"))
+        self.assertTrue(data["sessionid"])
+
+    def test_ordinary_badges_are_crafted_and_foil_ones_are_not(self):
+        page = ('g_steamID = "1" <a class="badge_craft_button" href="https://steamcommunity.com/id/x/gamecards/440/">'
+                '<a class="badge_craft_button" href="https://steamcommunity.com/id/x/gamecards/570/?border=1">')
+        http = FakeWeb({"ajaxcraftbadge": {"success": 1}, "/badges/": page})
+        self.assertEqual(library.craft_badges(http, 1), 1)
+        self.assertEqual(http.posted[0][1]["appid"], 440)
+
+    def test_sticker_is_claimed_only_when_offered(self):
+        http = FakeWeb({"CanClaimItem": {"response": {"next_claim_time": 5}}})
+        self.assertFalse(library.claim_sticker(http, 1, "t"))
+        self.assertEqual(http.posted, [])
+        http = FakeWeb({"CanClaimItem": {"response": {"can_claim": True}},
+                        "ClaimItem": {"response": {"communityitemid": "9"}}})
+        self.assertTrue(library.claim_sticker(http, 1, "t"))
 
 
 if __name__ == "__main__":

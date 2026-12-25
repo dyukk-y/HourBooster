@@ -11,7 +11,7 @@ from steam.client import EResult
 from steam.enums import EPersonaState
 from steam.enums.emsg import EMsg
 from .auth import MAX_GAMES, AuthError, SteamAuth, THROTTLE_DELAY, TokenSteamClient, refresh_token_expiry
-from .jobs import AchievementJob, CardFarm
+from .jobs import AchievementJob, Bonuses, CardFarm
 from .guard import generate_code, seconds_to_next_window, steam_clock
 from .session import (
     AWAITING, LIVE_STATUSES, AuthExpired, Retry, Session, SessionSnapshot, SessionStatus, Stop, StoredToken,
@@ -45,6 +45,7 @@ TRANSIENT_RESULTS = frozenset({
     EResult.ServiceReadOnly, EResult.TryAnotherCM, EResult.RateLimitExceeded,
     EResult.AccountLoginDeniedThrottle,
 })
+BONUSES = ("sticker", "free_games", "craft_badges")
 UNEXPECTED_RETRIES = 5  # unexplained errors in a row before the account is stopped
 THROTTLED_RESULTS = frozenset({EResult.RateLimitExceeded, EResult.AccountLoginDeniedThrottle})
 FATAL_RESULTS = frozenset({
@@ -566,10 +567,12 @@ class SteamSessionManager:
                 self._notify(session, t("steam.alert.cards_done"), "ok")
             elif outcome == "failed":
                 self._notify(session, t("steam.alert.cards_failed"))
+        self._run_bonuses(session, client, token)
         if session.job is not None and session.status == SessionStatus.PAUSED:
             session.job.idle()
         elif session.job is not None and session.status == SessionStatus.ACTIVE:
-            outcome = session.job.step(client, token.steam_id, session.sent_games[0] if session.sent_games else ())
+            outcome = session.job.step(client, token.steam_id, session.sent_games[0] if session.sent_games else (),
+                                       session.account.achievement_skip, session.account.achievement_speed)
             if outcome:
                 done, total, unlocked, protected, failed = session.job.progress()
                 session.job = None
@@ -577,6 +580,34 @@ class SteamSessionManager:
                 self._notify(session, t("steam.alert.achievements_" + outcome, done=done, total=total,
                                         unlocked=unlocked, protected=protected, failed=failed),
                              "ok" if outcome == "done" else "warning")
+
+    def _run_bonuses(self, session: Session, client: TokenSteamClient, token: StoredToken) -> None:
+        # Only while boosting: adding a package can freeze a game the owner is playing.
+        wanted = tuple(name for name in BONUSES if getattr(session.account, name))
+        if not wanted or session.status != SessionStatus.ACTIVE:
+            return
+        results = session.bonuses.step(client, token.steam_id, token.token, wanted)
+        if results is None:
+            return
+        if results.get("sticker"):
+            self._notify(session, t("steam.alert.sticker"), "ok")
+        if results.get("free_games"):
+            self._notify(session, t("steam.alert.free_games", names=", ".join(results["free_games"])), "ok")
+        if results.get("craft_badges"):
+            self._notify(session, t("steam.alert.badges", count=results["craft_badges"]), "ok")
+        failed = frozenset(name for name, result in results.items() if result is None)
+        if failed - session.bonus_failed:
+            self._notify(session, t("steam.alert.bonus_failed", names=", ".join(
+                t("steam.bonus." + name) for name in BONUSES if name in failed)))
+        session.bonus_failed = failed
+
+    def set_bonus(self, account_id: int, name: str, enabled: bool) -> None:
+        with self._lock:
+            account = self._database.set_option(int(account_id), name, enabled)
+            session = self._sessions.get(int(account_id))
+            if session is not None and account is not None and session.status in LIVE_STATUSES:
+                session.account = account
+                session.bonuses = Bonuses()  # check right away
 
     def start_achievements(self, account_id: int, app_ids: Optional[list] = None) -> bool:
         """Unlock in ``app_ids`` or in every owned game; needs a connected account with no job running."""
