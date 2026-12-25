@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from typing import Dict, Iterable, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import aiohttp
 
@@ -53,3 +53,22 @@ class GameNames:
                         pass
         return {app_id: self._cache[(language, app_id)][1] for app_id in app_ids
                 if self._cache.get((language, app_id), (0, None))[1] is not None}
+
+    async def search(self, term: str, limit: int = 6) -> Optional[List[Tuple[int, str]]]:
+        """Games matching ``term`` in the Steam store; None when the store cannot be reached."""
+        language = get_language()
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as session:
+                async with session.get(
+                    "https://store.steampowered.com/api/storesearch/",
+                    params={"term": term, "l": STORE_LANGUAGES.get(language, "english"), "cc": "us"},
+                ) as response:
+                    response.raise_for_status()
+                    payload = await response.json()
+            found = [(int(item["id"]), " ".join(str(item["name"]).split()))
+                     for item in payload["items"] if item.get("type") == "app"][:limit]
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        for app_id, name in found:
+            self._cache[(language, app_id)] = (time.monotonic() + 86400, name)
+        return found

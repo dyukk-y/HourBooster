@@ -78,7 +78,7 @@ class _LoginRound:
         self._deadline: Optional[float] = None
         self._poll_failures = 0
 
-    def run(self) -> Tuple[str, str, int]:
+    def run(self) -> Tuple[str, int]:
         session = self._session
         while not session.codes.empty():
             session.codes.get_nowait()  # a code typed for an earlier request is useless here
@@ -95,8 +95,7 @@ class _LoginRound:
                     break
                 session.cancelled.wait(self._auth.interval)
             self._record_success()
-            refresh_token, access_token = token
-            return refresh_token, access_token, self._auth.steam_id
+            return token, self._auth.steam_id
         finally:
             self._auth.close()
 
@@ -168,7 +167,7 @@ class _LoginRound:
         self._session.codes.put((self._auto_code(resync=True), True))
         return True
 
-    def _poll(self) -> Optional[Tuple[str, str]]:
+    def _poll(self) -> Optional[str]:
         try:
             token = self._auth.poll()
         except AuthError as error:
@@ -265,6 +264,14 @@ class SteamSessionManager:
 
     def has_live_session(self, account_id: int) -> bool:
         return self.get_snapshot(account_id).status in LIVE_STATUSES
+
+    def update_games(self, account: Account) -> None:
+        """Give a running session the new game list; its own thread sends it to Steam."""
+        with self._lock:
+            session = self._sessions.get(account.id)
+            if session is not None and session.status in LIVE_STATUSES:
+                session.account = account
+                session.games_changed = True
 
     def forget_account(self, account_id: int) -> None:
         """Drop the in-memory refresh token (credentials changed or the account was deleted)."""
@@ -420,6 +427,10 @@ class SteamSessionManager:
 
     def _hold(self, session: Session, client: TokenSteamClient) -> None:
         while client.connected and client.logged_on and not session.cancelled.is_set():
+            with self._lock:
+                if session.games_changed and session.status == SessionStatus.ACTIVE:
+                    session.games_changed = False
+                    client.set_played_games(session.account.games, session.account.custom_game_name)
             client.sleep(0.2)
         if not session.cancelled.is_set():
             # A trailing ClientLoggedOff is parsed in its own greenlet; let it land.
@@ -556,17 +567,7 @@ class SteamSessionManager:
             session.blocked_pause = False
             session.status = self._busy_status(session)
         try:
-            # Keep the access token while retrying CM selection: TryAnotherCM does not
-            # invalidate the token. It is refreshed only when Steam explicitly rejects it.
-            client._pending_access_token = stored.access_token
             result = client.login_token(account.username, stored.steam_id, stored.token, cancelled=session.cancelled)
-        except AuthError as error:
-            self._dispose(client)
-            with self._lock:
-                session.client = None
-            if error.transient:
-                raise Retry(message_of(error), error.retry_after) from None
-            raise
         except Exception as error:
             logger.warning(t("steam.log.logon_failed", account=account.id, error=type(error).__name__))
             self._dispose(client)
@@ -587,9 +588,7 @@ class SteamSessionManager:
         with self._lock:
             self._check_cancel(session)
             if session.playing_blocked:
-                if session.interactive:
-                    raise AuthError(Text("steam.session.playing_elsewhere"))
-                # Reconnected (or restarted) while another device plays: stay online and resume when Steam frees it.
+                # Started or reconnected while another device plays: stay online and resume when Steam frees it.
                 session.blocked_pause = True
                 session.was_active = True
                 session.ever_active = True
@@ -597,6 +596,7 @@ class SteamSessionManager:
                 session.error = Text("steam.alert.playing_elsewhere")
                 self._notify(session, session.error)
                 return
+            session.games_changed = False
             client.set_played_games(session.account.games, session.account.custom_game_name)
             self._database.start_boost(session.account.id)
             session.boost_recorded = True
@@ -615,15 +615,13 @@ class SteamSessionManager:
         carried: Optional[str] = None
         for _ in range(4):
             try:
-                refresh_token, access_token, steam_id = _LoginRound(
-                    self, session, interactive, carried
-                ).run()
+                token, steam_id = _LoginRound(self, session, interactive, carried).run()
             except AuthExpired as expired:
                 if interactive and expired.carried_code is None and not account.shared_secret:
                     raise AuthError(Text("steam.session.login_expired")) from None
                 carried = expired.carried_code
                 continue
-            stored = StoredToken(fingerprint(account), refresh_token, steam_id, access_token)
+            stored = StoredToken(fingerprint(account), token, steam_id)
             with self._lock:
                 self._tokens[account.id] = stored
             return stored

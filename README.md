@@ -23,6 +23,9 @@ Steam Hour Booster is a Telegram bot for managing Steam accounts: it runs select
 
 ## ✨ Features
 
+- Pick games by name, store link or App ID; the list can be changed while running (up to 32 games).
+- While you play on the same account, boosting pauses and resumes by itself.
+- Connects to Steam over WebSocket; screens use Telegram rich messages with a plain-text fallback.
 - Account management entirely through Telegram: add, edit, delete (with confirmation).
 - Start and stop games by App ID; game names are fetched from Steam and cached.
 - Login via Steam AuthenticationService: approve in the Steam app or enter a Guard/email code through the bot.

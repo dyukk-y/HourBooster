@@ -14,6 +14,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 
 from ..i18n import t
 from ..storage import Database
+from .rich import to_plain, to_rich
 
 logger = logging.getLogger(__name__)
 
@@ -70,13 +71,7 @@ class SingleMessageUI:
         message_id = self._database.get_control_message(chat_id)
         if message_id is not None:
             try:
-                await self._bot.edit_message_text(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                    text=text,
-                    reply_markup=keyboard,
-                    parse_mode="HTML",
-                )
+                await self._edit(chat_id, message_id, text, keyboard)
                 return
             except TelegramBadRequest as error:
                 if "message is not modified" in str(error).lower():
@@ -87,24 +82,27 @@ class SingleMessageUI:
 
         if not self.is_current_screen(chat_id):
             return
-        message = await self._bot.send_message(
-            chat_id=chat_id,
-            text=text,
-            reply_markup=keyboard,
-            parse_mode="HTML",
-        )
+        try:
+            message = await self._bot.send_rich_message(
+                chat_id=chat_id, rich_message=to_rich(text), reply_markup=keyboard)
+        except TelegramBadRequest as error:
+            logger.info("Rich message refused, sending plain text: %s", error)
+            message = await self._bot.send_message(
+                chat_id=chat_id, text=to_plain(text), reply_markup=keyboard, parse_mode="HTML")
         self._database.set_control_message(chat_id, message.message_id)
         return
 
-    async def adopt_and_show(
-        self, message: Message, text: str, keyboard: InlineKeyboardMarkup
-    ) -> None:
-        self._database.set_control_message(message.chat.id, message.message_id)
+    async def _edit(self, chat_id: int, message_id: int, text: str, keyboard: InlineKeyboardMarkup) -> None:
         try:
-            await message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
+            await self._bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id, rich_message=to_rich(text), reply_markup=keyboard)
         except TelegramBadRequest as error:
-            if "message is not modified" not in str(error).lower():
+            if "message is not modified" in str(error).lower():
                 raise
+            logger.info("Rich edit refused, trying plain text: %s", error)
+            await self._bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id, text=to_plain(text), reply_markup=keyboard,
+                parse_mode="HTML")
 
     def start_live_refresh(
         self, chat_id: int, renderer: Callable[[], Awaitable[None]], interval: int = 2

@@ -3,6 +3,7 @@
 import asyncio
 import html
 import logging
+import re
 import time
 from typing import Awaitable, Callable, Dict, NamedTuple, Optional
 
@@ -13,7 +14,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from ..i18n import LANGUAGE_SETTING, other_language, set_language, t
-from ..storage import Database, StorageError, parse_game_ids
+from ..storage import Database, StorageError
+from ..steam.auth import MAX_GAMES
 from ..steam.guard import (
     GuardSecretError, code_seconds_left, generate_code, parse_mafile, resolve_shared_secret, steam_clock,
 )
@@ -33,6 +35,8 @@ from .ui import (
     delete_keyboard,
     edit_keyboard,
     form_keyboard,
+    games_keyboard,
+    games_text,
     import_keyboard,
 )
 
@@ -41,13 +45,17 @@ logger = logging.getLogger(__name__)
 MAX_GUARD_FILE_BYTES = 64 * 1024
 MAX_IMPORT_LINES = 15
 CODE_VIEW_SECONDS = 300
+LIVE_REFRESH_SECONDS = 5
+NAMED_ACTIONS = ("field", "gadd", "gdel")  # their callback data carries an argument before the page
+STORE_LINK = re.compile(r"(?:store\.steampowered\.com|steamcommunity\.com)/app/(\d+)")
+ID_LIST = re.compile(r"[\d\s,;]+")
 
 
 class AccountCallback(NamedTuple):
     action: str
     account_id: int
     page: int = 0
-    arg: str = ""  # the field name of a "field" button
+    arg: str = ""  # the field name, or the App ID of a game button
 
 
 AccountAction = Callable[[int, AccountCallback, FSMContext], Awaitable[None]]
@@ -56,7 +64,7 @@ AccountAction = Callable[[int, AccountCallback, FSMContext], Awaitable[None]]
 def parse_account_callback(data: str) -> Optional[AccountCallback]:
     """``action:id[:page]`` (``field:id:name[:page]``); None when the data is not shaped like that."""
     parts = data.split(":")
-    has_name = parts[0] == "field"
+    has_name = parts[0] in NAMED_ACTIONS
     if len(parts) not in ((3, 4) if has_name else (2, 3)):
         return None
     try:
@@ -86,10 +94,9 @@ class BoosterController:
         self.router.message.register(self.cancel_command, Command("cancel"))
         self.router.callback_query.register(self.handle_callback)
 
-        self.router.message.register(self.add_title, AccountForm.add_title)
         self.router.message.register(self.add_username, AccountForm.add_username)
         self.router.message.register(self.add_password, AccountForm.add_password)
-        self.router.message.register(self.add_games, AccountForm.add_games)
+        self.router.message.register(self.games_input, AccountForm.games)
         self.router.message.register(self.edit_value, AccountForm.edit_value)
         self.router.message.register(self.import_mafiles, AccountForm.import_mafiles)
         self.router.message.register(self.guard_code, GuardCode.waiting)
@@ -173,6 +180,10 @@ class BoosterController:
         """Buttons that act on one account: ``action:id[:page]`` (``field`` also carries the field name)."""
         return {
             "account": self._open_account,
+            "games": lambda chat, call, state: self.open_games(chat, call.account_id, call.page, state),
+            "gadd": lambda chat, call, state: self.change_game(chat, call, state, add=True),
+            "gdel": lambda chat, call, state: self.change_game(chat, call, state, add=False),
+            "gdone": self.finish_games,
             "start": lambda chat, call, state: self.start_account(chat, call.account_id, call.page, state),
             "guard": lambda chat, call, state: self.prompt_guard(chat, call.account_id, call.page, state),
             "stop": lambda chat, call, state: self.stop_account(chat, call.account_id, call.page),
@@ -203,9 +214,12 @@ class BoosterController:
     async def _cancel(self, chat_id: int, state: FSMContext) -> None:
         """Leave a form; when it belonged to a login that waits for a code, cancel that login too."""
         data = await state.get_data()
+        picking = await state.get_state() == AccountForm.games.state  # leaving the picker stops nothing
         await state.clear()
         page = self._page(data.get("page"))
-        account_id = self.sessions.cancel_pending(data["account_id"]) if data.get("account_id") else None
+        account_id = None
+        if data.get("account_id") and not picking:
+            account_id = self.sessions.cancel_pending(data["account_id"])
         if account_id:
             await self.render_account(chat_id, account_id, page, True)
         else:
@@ -257,7 +271,7 @@ class BoosterController:
             self.ui.start_live_refresh(
                 chat_id,
                 lambda: self.render_home(chat_id, page, False),
-                interval=2,
+                interval=LIVE_REFRESH_SECONDS,
             )
         elif not has_live:
             self.ui.stop_live_refresh(chat_id)
@@ -284,7 +298,7 @@ class BoosterController:
             self.ui.start_live_refresh(
                 chat_id,
                 lambda: self.render_account(chat_id, account.id, page, False, detailed),
-                interval=2,
+                interval=LIVE_REFRESH_SECONDS,
             )
         elif snapshot.status not in LIVE_STATUSES:
             self.ui.stop_live_refresh(chat_id)
@@ -322,90 +336,167 @@ class BoosterController:
                 interval=2,
             )
 
+    async def _form(self, chat_id: int, key: str, note: str = "") -> None:
+        text = t(key) + ("\n<blockquote>{0}</blockquote>".format(note) if note else "")
+        await self.ui.show_for_chat(chat_id, text, form_keyboard())
+
     async def begin_add(self, chat_id: int, state: FSMContext) -> None:
         self.ui.stop_live_refresh(chat_id)
         await state.clear()
-        await state.set_state(AccountForm.add_title)
-        await state.update_data(page=0)
-        await self.ui.show_for_chat(
-            chat_id,
-            t("bot.add.title"),
-            form_keyboard(),
-        )
-
-    async def add_title(self, message: Message, state: FSMContext) -> None:
-        title = (message.text or "").strip()
-        await self._delete_input(message)
-        if not title or len(title) > 48:
-            await self.ui.show_for_chat(
-                self._chat_id(message),
-                t("bot.add.title_invalid"),
-                form_keyboard(),
-            )
-            return
-        await state.update_data(title=title)
         await state.set_state(AccountForm.add_username)
-        await self.ui.show_for_chat(
-            self._chat_id(message),
-            t("bot.add.username"),
-            form_keyboard(),
-        )
+        await state.update_data(page=0)
+        await self._form(chat_id, "bot.add.username")
 
     async def add_username(self, message: Message, state: FSMContext) -> None:
         username = (message.text or "").strip()
         await self._delete_input(message)
         if not username or len(username) > 128:
-            await self.ui.show_for_chat(
-                self._chat_id(message),
-                t("bot.add.username_invalid"),
-                form_keyboard(),
-            )
+            await self._form(self._chat_id(message), "bot.add.username", t("bot.add.username_invalid"))
             return
         await state.update_data(username=username)
         await state.set_state(AccountForm.add_password)
-        await self.ui.show_for_chat(
-            self._chat_id(message),
-            t("bot.add.password"),
-            form_keyboard(),
-        )
+        await self._form(self._chat_id(message), "bot.add.password")
 
     async def add_password(self, message: Message, state: FSMContext) -> None:
         password = message.text or ""
         await self._delete_input(message)
         if not password or len(password) > 512:
-            await self.ui.show_for_chat(
-                self._chat_id(message),
-                t("bot.add.password_invalid"),
-                form_keyboard(),
-            )
+            await self._form(self._chat_id(message), "bot.add.password", t("bot.add.password_invalid"))
             return
-        await state.update_data(password=password)
-        await state.set_state(AccountForm.add_games)
+        await state.update_data(password=password, games=[], account_id=0)
+        await state.set_state(AccountForm.games)
+        await self._render_games(self._chat_id(message), 0, 0, state)
+
+    # ------------------------------------------------------------ game picker
+
+    async def _games_of(self, account_id: int, state: FSMContext):
+        """(title, games) of a saved account, or of the draft being added (id 0); None when gone."""
+        if account_id:
+            account = self.database.get_account(account_id)
+            return (account.title, list(account.games)) if account else None
+        data = await state.get_data()
+        if "password" not in data:
+            return None
+        return str(data["username"]), list(data.get("games") or [])
+
+    async def _render_games(self, chat_id: int, account_id: int, page: int, state: FSMContext,
+                            found: Optional[list] = None, note: str = "") -> None:
+        current = await self._games_of(account_id, state)
+        if current is None:
+            await state.clear()
+            await self.render_home(chat_id, page, True)
+            return
+        title, games = current
+        names = await self.game_names.get_names(games)
+        if not self.ui.is_current_screen(chat_id):
+            return
         await self.ui.show_for_chat(
-            self._chat_id(message),
-            t("bot.add.games"),
-            form_keyboard(),
+            chat_id,
+            games_text(title, games, names, MAX_GAMES, note, draft=not account_id),
+            games_keyboard(account_id, page, games, names, found or []),
         )
 
-    async def add_games(self, message: Message, state: FSMContext) -> None:
-        raw_games = message.text or ""
-        await self._delete_input(message)
-        try:
-            games = parse_game_ids(raw_games)
-            data = await state.get_data()
-            account = self.database.create_account(
-                str(data["title"]), str(data["username"]), str(data["password"]), games
-            )
-        except (KeyError, StorageError) as error:
-            await self.ui.show_for_chat(
-                self._chat_id(message),
-                t("bot.add.games_error", error=html.escape(str(error))),
-                form_keyboard(),
-            )
-            return
-
+    async def open_games(self, chat_id: int, account_id: int, page: int, state: FSMContext) -> None:
+        self.ui.stop_live_refresh(chat_id)
         await state.clear()
-        await self.render_account(self._chat_id(message), account.id, 0, True)
+        await state.set_state(AccountForm.games)
+        await state.update_data(account_id=account_id, page=page)
+        await self._render_games(chat_id, account_id, page, state)
+
+    async def _save_games(self, account_id: int, games: list, state: FSMContext) -> None:
+        if not account_id:
+            await state.update_data(games=games)
+            return
+        # A running account picks the new list up at once, without a new login.
+        self.sessions.update_games(self.database.update_account(account_id, "games", games))
+
+    async def _add_games(self, account_id: int, app_ids: list, state: FSMContext) -> str:
+        """Append to the list; returns the note to show."""
+        current = await self._games_of(account_id, state)
+        if current is None:
+            return ""
+        games = current[1]
+        merged = list(dict.fromkeys(games + app_ids))
+        if len(merged) > MAX_GAMES:
+            return t("bot.games.limit", max=MAX_GAMES)
+        if merged != games:
+            await self._save_games(account_id, merged, state)
+        return t("bot.games.added", count=len(merged) - len(games))
+
+    async def change_game(self, chat_id: int, call: AccountCallback, state: FSMContext, add: bool) -> None:
+        current = await self._games_of(call.account_id, state)
+        if current is None or not call.arg.isdigit():
+            await self.render_home(chat_id, call.page, True)
+            return
+        # The bot may have restarted since the screen was drawn: typed text must still reach the picker.
+        await state.set_state(AccountForm.games)
+        await state.update_data(account_id=call.account_id, page=call.page)
+        app_id, games, note = int(call.arg), current[1], ""
+        if add:
+            note = await self._add_games(call.account_id, [app_id], state)
+        elif call.account_id and games == [app_id]:
+            note = t("bot.games.last")
+        else:
+            await self._save_games(call.account_id, [game for game in games if game != app_id], state)
+        await self._render_games(chat_id, call.account_id, call.page, state, note=note)
+
+    async def games_input(self, message: Message, state: FSMContext) -> None:
+        text = (message.text or "").strip()
+        await self._delete_input(message)
+        chat_id = self._chat_id(message)
+        data = await state.get_data()
+        account_id, page = int(data.get("account_id") or 0), self._page(data.get("page"))
+        found, note = [], ""
+        app_ids = [int(value) for value in STORE_LINK.findall(text)]
+        if not app_ids and ID_LIST.fullmatch(text):
+            app_ids = [int(value) for value in re.findall(r"\d+", text) if 0 < int(value) < 2 ** 31]
+        if app_ids:
+            note = await self._add_games(account_id, app_ids, state)
+        elif len(text) >= 2:
+            found = await self.game_names.search(text[:64])
+            if found is None:
+                note, found = t("bot.games.search_failed"), []
+            elif not found:
+                note = t("bot.games.not_found", query=html.escape(text[:64]))
+            else:
+                note = t("bot.games.found")
+        if self.ui.is_current_screen(chat_id):
+            await self._render_games(chat_id, account_id, page, state, found, note)
+
+    async def finish_games(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        if not call.account_id:
+            data = await state.get_data()
+            if "password" not in data:
+                await self.render_home(chat_id, call.page, True)
+                return
+            if not data.get("games"):
+                await self._render_games(chat_id, 0, 0, state, note=t("bot.games.empty"))
+                return
+            try:
+                account = self.database.create_account(
+                    self._free_title(str(data["username"])), str(data["username"]), str(data["password"]),
+                    data["games"])
+            except StorageError as error:
+                await self._render_games(chat_id, 0, 0, state, note=html.escape(str(error)))
+                return
+            call = call._replace(account_id=account.id)
+        await state.clear()
+        await self.render_account(chat_id, call.account_id, call.page, True)
+
+    def _free_title(self, username: str) -> str:
+        """The login as the account's name, numbered when taken; it can be renamed later."""
+        taken, page = set(), 0
+        while True:
+            accounts, total = self.database.list_accounts(page, 20)
+            taken.update(account.title.casefold() for account in accounts)
+            page += 1
+            if page * 20 >= total:
+                break
+        title, number = username.strip()[:48], 1
+        while title.casefold() in taken:
+            number += 1
+            title = "{0} {1}".format(username.strip()[:44], number)
+        return title
 
     async def begin_import(self, chat_id: int, state: FSMContext) -> None:
         self.ui.stop_live_refresh(chat_id)
@@ -487,7 +578,7 @@ class BoosterController:
         self, chat_id: int, account_id: int, field: str, page: int, state: FSMContext
     ) -> None:
         account = self.database.get_account(account_id)
-        prompt_fields = ("title", "username", "password", "games", "shared_secret", "custom_game_name")
+        prompt_fields = ("title", "username", "password", "shared_secret", "custom_game_name")
         if account is None or field not in prompt_fields:
             await self.render_home(chat_id, page, True)
             return
@@ -516,8 +607,6 @@ class BoosterController:
                 return
             if field == "custom_game_name" and not str(value).strip():
                 raise StorageError(t("bot.error.custom_game_empty"))
-            if field == "games":
-                value = parse_game_ids(value)
             if field == "shared_secret":
                 text = await self._download_text(message) if message.document else value
                 account = self.database.get_account(account_id)

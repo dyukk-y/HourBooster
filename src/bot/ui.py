@@ -12,6 +12,22 @@ from ..storage import Account, AccountStats
 from ..steam.steam_manager import SessionSnapshot, SessionStatus
 
 PAGE_SIZE = 6
+# Offered as one-tap buttons while the list is being filled.
+POPULAR_GAMES = ((730, "Counter-Strike 2"), (570, "Dota 2"), (578080, "PUBG"), (252490, "Rust"),
+                 (440, "Team Fortress 2"), (271590, "GTA V"))
+
+
+def _button(text: str, data: str, style: Optional[str] = None) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=data, style=style)
+
+
+def _game_name(name: str, limit: int = 40) -> str:
+    return name if len(name) <= limit else name[:limit - 1] + "…"
+
+
+def _table(rows) -> str:
+    body = "\n".join("<tr><td>{0}</td><td><b>{1}</b></td></tr>".format(k, v) for k, v in rows)
+    return "<table bordered striped>\n{0}\n</table>\n".format(body)
 
 
 def format_duration(seconds: int) -> str:
@@ -48,33 +64,26 @@ def status_label(snapshot: SessionSnapshot) -> str:
 
 
 def dashboard_keyboard(accounts: Iterable[Account], page: int, total: int) -> InlineKeyboardMarkup:
-    rows = []
-    for account in accounts:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text="🎮 {0}".format(account.title[:40]),
-                    callback_data="account:{0}:{1}".format(account.id, page),
-                )
-            ]
-        )
+    rows = [[_button("🎮 {0}".format(account.title[:40]), "account:{0}:{1}".format(account.id, page))]
+            for account in accounts]
 
     total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
     if total_pages > 1:
         navigation = []
         if page > 0:
-            navigation.append(InlineKeyboardButton(text="⬅️", callback_data="home:{0}".format(page - 1)))
-        navigation.append(InlineKeyboardButton(text="📄 {0}/{1}".format(page + 1, total_pages), callback_data="noop"))
+            navigation.append(_button("⬅️", "home:{0}".format(page - 1)))
+        navigation.append(_button("📄 {0}/{1}".format(page + 1, total_pages), "noop"))
         if page + 1 < total_pages:
-            navigation.append(InlineKeyboardButton(text="➡️", callback_data="home:{0}".format(page + 1)))
+            navigation.append(_button("➡️", "home:{0}".format(page + 1)))
         rows.append(navigation)
 
-    rows.append([InlineKeyboardButton(text=t("bot.button.add_account"), callback_data="new")])
-    if total:
-        rows.append([InlineKeyboardButton(text=t("bot.button.import_guard"), callback_data="import_guard")])
+    rows.append([_button(t("bot.button.add_account"), "new", "primary")])
+    tools = [_button(t("bot.button.refresh"), "home:{0}".format(page))]
     language_name = t("bot.language.name." + other_language(get_language()))
-    rows.append([InlineKeyboardButton(text=t("bot.button.language", name=language_name), callback_data="lang")])
-    rows.append([InlineKeyboardButton(text=t("bot.button.refresh"), callback_data="home:{0}".format(page))])
+    tools.append(_button(t("bot.button.language", name=language_name), "lang"))
+    rows.append(tools)
+    if total:
+        rows.append([_button(t("bot.button.import_guard"), "import_guard")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -91,93 +100,130 @@ def dashboard_text(rows: Iterable[tuple], total_accounts: int) -> str:
     rows = list(rows)
     active = sum(1 for _, _, snapshot in rows if snapshot.status == SessionStatus.ACTIVE)
     total_seconds = sum(stats.total_seconds for _, stats, _ in rows)
-    text = t("bot.dashboard.header")
-    text += t("bot.dashboard.counts", total=total_accounts, active=active)
-    text += t("bot.dashboard.time", duration=format_duration(total_seconds))
-
+    text = t("bot.dashboard.header") + "\n"
     if not rows:
-        text += t("bot.dashboard.empty")
-        return text
+        return text + t("bot.dashboard.empty")
 
-    text += t("bot.dashboard.choose")
+    text += "<table bordered striped>\n<tr><th>{0}</th><th>{1}</th><th>{2}</th></tr>\n".format(
+        t("bot.dashboard.col_account"), t("bot.dashboard.col_time"), t("bot.dashboard.col_games"))
     for account, stats, snapshot in rows:
-        text += "\n{0} <b>{1}</b>\n".format(status_label(snapshot).split(" ")[0], html.escape(account.title))
-        text += t("bot.dashboard.row_stats", duration=format_duration(stats.total_seconds), games=len(account.games))
+        text += "<tr><td>{0} {1}</td><td>{2}</td><td align=\"right\">{3}</td></tr>\n".format(
+            status_label(snapshot).split(" ")[0], html.escape(account.title),
+            format_duration(stats.total_seconds), len(account.games))
+    text += "</table>\n"
+    text += "<footer>{0}</footer>".format(t(
+        "bot.dashboard.summary", total=total_accounts, active=active, duration=format_duration(total_seconds)))
     return text
 
 
 def account_keyboard(account_id: int, snapshot: SessionSnapshot, page: int,
                      has_guard_secret: bool = False) -> InlineKeyboardMarkup:
+    suffix = "{0}:{1}".format(account_id, page)
+    awaiting = snapshot.status in (SessionStatus.AWAITING_GUARD, SessionStatus.AWAITING_EMAIL)
     if snapshot.status in (SessionStatus.ACTIVE, SessionStatus.CONNECTING, SessionStatus.RECONNECTING,
                            SessionStatus.STOPPING, SessionStatus.PAUSED):
-        primary = InlineKeyboardButton(text=t("bot.button.stop"), callback_data="stop:{0}:{1}".format(account_id, page))
-    elif snapshot.status in (SessionStatus.AWAITING_GUARD, SessionStatus.AWAITING_EMAIL):
-        primary = InlineKeyboardButton(text=t("bot.button.enter_code"), callback_data="guard:{0}:{1}".format(account_id, page))
+        primary = _button(t("bot.button.stop"), "stop:" + suffix, "danger")
+    elif awaiting:
+        primary = _button(t("bot.button.enter_code"), "guard:" + suffix, "primary")
     else:
-        primary = InlineKeyboardButton(text=t("bot.button.start"), callback_data="start:{0}:{1}".format(account_id, page))
+        primary = _button(t("bot.button.start"), "start:" + suffix, "success")
 
     rows = [[primary]]
-    if snapshot.status in (SessionStatus.AWAITING_GUARD, SessionStatus.AWAITING_EMAIL):
-        rows.append([InlineKeyboardButton(text=t("bot.button.cancel_login"), callback_data="cancel_login:{0}:{1}".format(account_id, page))])
+    if awaiting:
+        rows.append([_button(t("bot.button.cancel_login"), "cancel_login:" + suffix)])
     if has_guard_secret:
-        rows.append([InlineKeyboardButton(text=t("bot.button.show_code"), callback_data="code:{0}:{1}".format(account_id, page))])
-    rows.extend(
-        [
-            [
-                InlineKeyboardButton(text=t("bot.button.stats"), callback_data="stats:{0}:{1}".format(account_id, page)),
-                InlineKeyboardButton(text=t("bot.button.edit"), callback_data="edit:{0}:{1}".format(account_id, page)),
-            ],
-            [InlineKeyboardButton(text=t("bot.button.delete"), callback_data="delete:{0}:{1}".format(account_id, page))],
-            [InlineKeyboardButton(text=t("bot.button.all_accounts"), callback_data="home:{0}".format(page))],
-        ]
-    )
+        rows.append([_button(t("bot.button.show_code"), "code:" + suffix)])
+    rows.extend([
+        [_button(t("bot.button.games"), "games:" + suffix, "primary"),
+         _button(t("bot.button.stats"), "stats:" + suffix)],
+        [_button(t("bot.button.edit"), "edit:" + suffix), _button(t("bot.button.delete"), "delete:" + suffix)],
+        [_button(t("bot.button.all_accounts"), "home:{0}".format(page))],
+    ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def account_text(account: Account, stats: AccountStats, snapshot: SessionSnapshot, detailed: bool = False,
                  game_names: Optional[Dict[int, str]] = None) -> str:
-    text = "<b>🎮 {0}</b>\n\n".format(html.escape(account.title))
-    text += t("bot.account.login", username=html.escape(account.username))
-    text += t("bot.account.status", status=status_label(snapshot))
-    if snapshot.status == SessionStatus.RECONNECTING:
-        text += t("bot.account.reconnect_attempt", attempt=snapshot.reconnect_attempt)
-        if snapshot.down_since is not None:
-            text += t("bot.account.reconnect_down", duration=format_outage(time.time() - snapshot.down_since))
-        if snapshot.retry_at is not None and snapshot.retry_at > time.time():
-            text += t("bot.account.reconnect_next", seconds=int(math.ceil(snapshot.retry_at - time.time())))
-        text += "\n"
-    text += t("bot.account.guard", mode=t("bot.guard.mode.auto" if account.shared_secret else "bot.guard.mode.manual"))
-    text += t("bot.account.games_header")
-    if account.custom_game_name:
-        text += t("bot.account.custom_game", name=html.escape(account.custom_game_name))
-    for game in account.games:
-        name = (game_names or {}).get(game, t("bot.account.name_unavailable"))
-        # Bound even a 50-game card in Telegram's UTF-16 message budget.
-        if len(name.encode("utf-16-le")) > 64:
-            name = name.encode("utf-16-le")[:60].decode("utf-16-le", errors="ignore") + "…"
-        text += "• {0} — <code>{1}</code>\n".format(html.escape(name), game)
-    text += "\n"
-    text += t("bot.account.total", duration=format_duration(stats.total_seconds))
-
-    if stats.is_active:
-        text += t("bot.account.session_active", duration=format_duration(stats.current_session_seconds))
-    else:
-        text += t("bot.account.session_idle")
-
+    text = "<h3>🎮 {0}</h3>\n".format(html.escape(account.title))
+    status = status_label(snapshot)
+    info = [
+        (t("bot.account.login"), "<code>{0}</code>".format(html.escape(account.username))),
+        (t("bot.account.status"), status),
+        (t("bot.account.guard"), t("bot.guard.mode.auto" if account.shared_secret else "bot.guard.mode.manual")),
+        (t("bot.account.total"), format_duration(stats.total_seconds)),
+        (t("bot.account.session"), format_duration(stats.current_session_seconds)
+         if stats.is_active else t("bot.account.session_idle")),
+    ]
     if detailed:
-        text += t("bot.account.completed", count=stats.completed_sessions)
-        text += t("bot.account.stats_note")
+        info.append((t("bot.account.completed"), stats.completed_sessions))
+    text += _table(info)
+
+    if snapshot.status == SessionStatus.RECONNECTING:
+        line = t("bot.account.reconnect_attempt", attempt=snapshot.reconnect_attempt)
+        if snapshot.down_since is not None:
+            line += t("bot.account.reconnect_down", duration=format_outage(time.time() - snapshot.down_since))
+        if snapshot.retry_at is not None and snapshot.retry_at > time.time():
+            line += t("bot.account.reconnect_next", seconds=int(math.ceil(snapshot.retry_at - time.time())))
+        text += line + "\n"
 
     if snapshot.guard_type == "confirmation":
-        text += t("bot.account.guard_confirmation")
+        text += t("bot.account.guard_confirmation") + "\n"
     elif snapshot.guard_type == "mobile":
-        text += t("bot.account.guard_mobile")
+        text += t("bot.account.guard_mobile") + "\n"
     elif snapshot.guard_type == "email":
-        text += t("bot.account.guard_email")
-
+        text += t("bot.account.guard_email") + "\n"
     if snapshot.error:
-        text += t("bot.account.state", error=html.escape(snapshot.error))
+        text += "<blockquote>{0}</blockquote>\n".format(html.escape(snapshot.error))
+
+    text += "<h4>{0}</h4>\n<ul>\n".format(t("bot.account.games_header", count=len(account.games)))
+    if account.custom_game_name:
+        text += "<li>{0}</li>\n".format(t("bot.account.custom_game", name=html.escape(account.custom_game_name)))
+    for game in account.games:
+        name = (game_names or {}).get(game, "App {0}".format(game))
+        # Bounded so that even a long list fits the plain-text fallback.
+        text += "<li>{0}</li>\n".format(html.escape(_game_name(name)))
+    text += "</ul>"
+    if detailed:
+        text += "\n<footer>{0}</footer>".format(t("bot.account.stats_note"))
     return text
+
+
+def games_text(title: str, games: list, names: Dict[int, str], max_games: int, note: str = "",
+               draft: bool = False) -> str:
+    text = "<h3>{0}</h3>\n".format(t("bot.games.title", title=html.escape(title)))
+    text += t("bot.games.count", count=len(games), max=max_games) + "\n"
+    if games:
+        text += "<ul>\n" + "".join(
+            "<li>{0} <code>{1}</code></li>\n".format(
+                html.escape(_game_name(names.get(app_id, "App {0}".format(app_id)))), app_id)
+            for app_id in games) + "</ul>\n"
+    text += t("bot.games.help") + "\n"
+    if draft:
+        text += t("bot.games.draft") + "\n"
+    if note:
+        text += "<blockquote>{0}</blockquote>".format(note)
+    return text
+
+
+def games_keyboard(account_id: int, page: int, games: list, names: Dict[int, str],
+                   found: list) -> InlineKeyboardMarkup:
+    """Search results (or popular games) to add, then one remove button per chosen game."""
+    def data(action: str, app_id: int) -> str:
+        return "{0}:{1}:{2}:{3}".format(action, account_id, app_id, page)
+
+    rows = [[_button("➕ " + _game_name(name), data("gadd", app_id), "success")]
+            for app_id, name in found if app_id not in games]
+    if not found:
+        popular = [_button("➕ " + name, data("gadd", app_id)) for app_id, name in POPULAR_GAMES
+                   if app_id not in games]
+        rows.extend(popular[i:i + 2] for i in range(0, len(popular), 2))
+    remove = [_button("✖️ " + _game_name(names.get(app_id, str(app_id)), 24), data("gdel", app_id))
+              for app_id in games]
+    rows.extend(remove[i:i + 2] for i in range(0, len(remove), 2))
+    rows.append([_button(t("bot.button.done"), "gdone:{0}:{1}".format(account_id, page), "primary")])
+    if not account_id:
+        rows.append([_button(t("bot.button.cancel"), "cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def code_text(title: str, code: Optional[str], seconds_left: int = 0) -> str:
@@ -203,7 +249,6 @@ def edit_keyboard(account_id: int, page: int, has_custom_game: bool = False,
             [InlineKeyboardButton(text=t("bot.button.password"), callback_data="field:{0}:password:{1}".format(account_id, page))],
             [InlineKeyboardButton(text=t("bot.button.guard_secret"), callback_data="field:{0}:shared_secret:{1}".format(account_id, page))],
             *([[InlineKeyboardButton(text=t("bot.button.clear_secret"), callback_data="clear_secret:{0}:{1}".format(account_id, page))]] if has_guard_secret else []),
-            [InlineKeyboardButton(text=t("bot.button.app_id"), callback_data="field:{0}:games:{1}".format(account_id, page))],
             [InlineKeyboardButton(text=t("bot.button.custom_game"), callback_data="field:{0}:custom_game_name:{1}".format(account_id, page))],
             *([[InlineKeyboardButton(text=t("bot.button.clear_custom"), callback_data="clear_custom:{0}:{1}".format(account_id, page))]] if has_custom_game else []),
             [InlineKeyboardButton(text=t("bot.button.back"), callback_data="account:{0}:{1}".format(account_id, page))],

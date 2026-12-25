@@ -66,6 +66,7 @@ class Session:
     blocked_pause: bool = False
     logoff_result: Optional[int] = None
     last_resume_at: float = 0.0
+    games_changed: bool = False  # the owner edited the list while the account is running
     # Per session: survives reconnects.
     background: bool = False  # started by the bot itself (autostart): nobody is watching the screen
     ever_active: bool = False
@@ -96,12 +97,11 @@ class Session:
         )
 
 
-@dataclass
+@dataclass(frozen=True)
 class StoredToken:
     fingerprint: str
     token: str = field(repr=False)
     steam_id: int
-    access_token: Optional[str] = field(default=None, repr=False)
 
 
 class Stop(Exception):

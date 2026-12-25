@@ -5,9 +5,10 @@ import html
 import logging
 import queue
 
-from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 
 from ..i18n import t
+from .rich import to_plain, to_rich
 
 logger = logging.getLogger(__name__)
 
@@ -21,12 +22,15 @@ async def send_session_alerts(bot, owner_id: int, alerts: queue.Queue) -> None:
             continue
         account_id, title, reason, kind = item
         icon = "✅" if kind == "ok" else "⚠️"
-        text = "{0} <b>Steam: {1}</b>\n\n{2}".format(icon, html.escape(title), html.escape(reason))
+        text = "<h3>{0} {1}</h3>\n{2}".format(icon, html.escape(title), html.escape(reason))
         delay = 2
         while True:
             try:
                 # Do not change the control-message ID or navigate away from the open screen.
-                await bot.send_message(owner_id, text, parse_mode="HTML")
+                try:
+                    await bot.send_rich_message(chat_id=owner_id, rich_message=to_rich(text))
+                except TelegramBadRequest:
+                    await bot.send_message(owner_id, to_plain(text), parse_mode="HTML")
                 break
             except TelegramRetryAfter as error:
                 await asyncio.sleep(error.retry_after)

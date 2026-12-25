@@ -5,6 +5,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.base import StorageKey
+from aiogram.fsm.storage.memory import MemoryStorage
+
 from src import i18n
 from src.bot.controller import AccountCallback, BoosterController, parse_account_callback
 from src.steam.steam_manager import SteamSessionManager
@@ -50,7 +54,7 @@ class ControllerCase(unittest.IsolatedAsyncioTestCase):
 
     def last_screen(self):
         call = self.bot.edit_message_text.call_args
-        return call.kwargs["text"], [b.text for row in call.kwargs["reply_markup"].inline_keyboard for b in row]
+        return call.kwargs["rich_message"].html, [b.text for row in call.kwargs["reply_markup"].inline_keyboard for b in row]
 
 
 class CallbackDispatchTests(ControllerCase):
@@ -75,8 +79,56 @@ class CallbackDispatchTests(ControllerCase):
                 with self.subTest(data=data):
                     self.bot.edit_message_text.reset_mock()
                     await self.controller.handle_callback(self.callback(data.format(self.account.id)), mock.AsyncMock())
-                    self.assertIn("Login:", self.last_screen()[0])  # the account card
+                    self.assertIn("Login", self.last_screen()[0])  # the account card
         self.assertIsNotNone(self.database.get_account(self.account.id))
+
+
+class GamePickerTests(ControllerCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        patcher = mock.patch.object(self.controller.game_names, "get_names", mock.AsyncMock(return_value={}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        storage = MemoryStorage()
+        self.state = FSMContext(storage, StorageKey(bot_id=1, chat_id=1, user_id=1))
+
+    def message(self, text):
+        return types.SimpleNamespace(text=text, chat=types.SimpleNamespace(id=1), delete=mock.AsyncMock())
+
+    async def press(self, data):
+        await self.controller.handle_callback(self.callback(data), self.state)
+
+    def games(self):
+        return list(self.database.get_account(self.account.id).games)
+
+    async def test_add_by_ids_and_link_then_remove_but_keep_one(self):
+        await self.press("games:{0}:0".format(self.account.id))
+        await self.controller.games_input(self.message("570, 440"), self.state)
+        await self.controller.games_input(self.message("https://store.steampowered.com/app/252490/Rust/"), self.state)
+        self.assertEqual(self.games(), [730, 570, 440, 252490])
+        for app_id in (730, 570, 440, 252490):
+            await self.press("gdel:{0}:{1}:0".format(self.account.id, app_id))
+        self.assertEqual(self.games(), [252490])
+
+    async def test_search_offers_buttons_and_more_than_32_is_refused(self):
+        await self.press("games:{0}:0".format(self.account.id))
+        found = mock.AsyncMock(return_value=[(620, "Portal 2")])
+        with mock.patch.object(self.controller.game_names, "search", found):
+            await self.controller.games_input(self.message("portal"), self.state)
+        self.assertIn("➕ Portal 2", self.last_screen()[1])
+        await self.controller.games_input(self.message(",".join(map(str, range(1000, 1040)))), self.state)
+        self.assertEqual(self.games(), [730])
+
+    async def test_new_account_is_login_password_games(self):
+        await self.press("new")
+        await self.controller.add_username(self.message("login"), self.state)
+        await self.controller.add_password(self.message("secret"), self.state)
+        await self.press("gdone:0:0")
+        self.assertEqual(self.database.count_accounts(), 1)
+        await self.press("gadd:0:570:0")
+        await self.press("gdone:0:0")
+        accounts = self.database.find_accounts_by_username("login")
+        self.assertEqual(sorted((a.title, a.games) for a in accounts), [("Main", (730,)), ("login", (570,))])
 
 
 class CancelTests(ControllerCase):
@@ -100,7 +152,7 @@ class CancelTests(ControllerCase):
         with mock.patch.object(self.sessions, "cancel_pending", return_value=self.account.id) as cancel:
             await self.controller.handle_callback(self.callback("cancel"), state)
         cancel.assert_called_once_with(self.account.id)
-        self.assertIn("Login:", self.last_screen()[0])
+        self.assertIn("Login", self.last_screen()[0])
 
 
 if __name__ == "__main__":

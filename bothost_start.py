@@ -10,8 +10,9 @@ db = Database(db_path)
 db.set_settings({
     "telegram_token": os.environ["BOT_TOKEN"].strip(),
     "allowed_user_id": os.environ["OWNER_ID"].strip(),
-    "language": "ru",
 })
+if db.get_setting("language") is None:  # keep the language chosen in the bot
+    db.set_settings({"language": "ru"})
 db.close()
 
 sys.argv = ["HourBooster.py", "--database", str(db_path)]

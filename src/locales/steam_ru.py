@@ -6,10 +6,10 @@ MESSAGES = {
     "steam.duration.seconds": "{count} с",
 
     # --- alerts sent to the owner
-    "steam.alert.blocked": "Steam заблокировал игру в этой сессии: аккаунт играет на другом устройстве.",
+    "steam.alert.blocked": 'Вы запустили игру на другом устройстве.',
     "steam.alert.left_game": "Steam сообщил о выходе из игры.",
-    "steam.alert.boost_paused": "{reason} Учёт буста приостановлен; подключение сохранено.",
-    "steam.alert.playing_elsewhere": "Аккаунт играет на другом устройстве. Учёт буста приостановлен; подключение сохранено.",
+    "steam.alert.boost_paused": '{reason} Накрутка на паузе, продолжу сама.',
+    "steam.alert.playing_elsewhere": 'Вы играете на другом устройстве, накрутка на паузе. Продолжу сама, когда выйдете из игры.',
     "steam.alert.outage": "Нет связи со Steam уже {duration}. Продолжаю переподключаться автоматически (попытка {attempt}).",
     "steam.alert.restored": "Соединение со Steam восстановлено через {duration}.",
     "steam.alert.guard_needed": "Для входа {hint}. Откройте аккаунт в боте.",
@@ -28,7 +28,6 @@ MESSAGES = {
     ),
     "steam.session.account_denied": "Steam не пускает этот аккаунт ({name}, код {code}).",
     "steam.session.token_rejected": "Steam отклонил вход по токену ({name}, код {code}).",
-    "steam.session.playing_elsewhere": "Steam не разрешает запуск: аккаунт уже играет на другом устройстве.",
     "steam.session.login_expired": "Время подтверждения входа истекло. Запустите аккаунт заново.",
     "steam.session.login_keeps_expiring": "Запрос подтверждения входа в Steam постоянно истекает. Запустите аккаунт заново.",
     "steam.session.too_many_logins": (

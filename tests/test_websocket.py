@@ -1,0 +1,82 @@
+"""The real client against a local TLS WebSocket server that plays the part of a Steam CM."""
+
+import ssl
+import struct
+import threading
+import unittest
+from unittest import mock
+
+import trustme
+from gevent import socket
+from gevent.server import StreamServer
+from gevent.ssl import SSLContext
+from steam.core.msg import MsgProto
+from steam.enums import EResult
+from steam.enums.emsg import EMsg
+from steam.utils.proto import set_proto_bit
+from wsproto import ConnectionType, WSConnection
+from wsproto.events import AcceptConnection, BytesMessage, Request
+
+from src.steam import auth
+from src.steam.websocket import WebSocketConnection, client_context
+
+
+class WebSocketLogonTests(unittest.TestCase):
+    def test_logs_on_and_reports_games(self):
+        outcome, received = {}, []
+
+        def serve(sock, _address):
+            tls = server_context.wrap_socket(sock, server_side=True)
+            protocol = WSConnection(ConnectionType.SERVER)
+            while True:
+                data = tls.recv(65536)
+                if not data:
+                    return
+                protocol.receive_data(data)
+                for event in protocol.events():
+                    if isinstance(event, Request):
+                        tls.sendall(protocol.send(AcceptConnection()))
+                    elif isinstance(event, BytesMessage):
+                        emsg = EMsg(struct.unpack_from("<I", event.data)[0] & 0x7FFFFFFF)
+                        received.append((emsg, bytes(event.data)))
+                        if emsg == EMsg.ClientLogon:
+                            reply = MsgProto(EMsg.ClientLogOnResponse)
+                            reply.body.eresult = int(EResult.OK)
+                            reply.body.heartbeat_seconds = 9
+                            reply.header.steamid = 76561197960287930
+                            tls.sendall(protocol.send(BytesMessage(data=reply.serialize())))
+
+        def work():
+            server = StreamServer(("127.0.0.1", 0), serve)
+            server.start()
+            try:
+                with mock.patch.object(auth, "fetch_servers",
+                                       return_value=[("127.0.0.1", server.server_port)]), \
+                        mock.patch.object(WebSocketConnection, "ssl_context", trusted):
+                    client = auth.TokenSteamClient()
+                    outcome["result"] = client.login_token("user", 76561197960287930, "refresh")
+                    client.set_played_games(list(range(1, 41)), "My game")
+                    client.sleep(0.3)
+                    outcome["logged_on"] = client.logged_on
+                    client.disconnect()
+            finally:
+                server.stop()
+
+        ca = trustme.CA()
+        server_context = SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ca.issue_cert("127.0.0.1").configure_cert(server_context)
+        trusted = client_context()
+        ca.configure_trust(trusted)
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        thread.join(20)
+
+        self.assertEqual(outcome, {"result": EResult.OK, "logged_on": True})
+        messages = dict(received)
+        self.assertIn(EMsg.ClientLogon, messages)
+        played = MsgProto(EMsg.ClientGamesPlayed, messages[EMsg.ClientGamesPlayed])
+        self.assertEqual(len(played.body.games_played), auth.MAX_GAMES)
+
+
+if __name__ == "__main__":
+    unittest.main()

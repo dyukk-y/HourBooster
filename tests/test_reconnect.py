@@ -457,12 +457,12 @@ class KickAndPauseTests(ManagerCase):
         self.assertEqual(alerts[0][2], t("steam.session.kicked"))
         self.assertFalse(self.database.get_account_stats(self.account.id).is_active)
 
-    def test_first_start_while_another_device_plays_is_an_error(self):
+    def test_first_start_while_another_device_plays_waits_for_it(self):
         self.world.logon_hook = lambda client: client.say(
             EMsg.ClientPlayingSessionState, playing_blocked=True, playing_app=0)
         self.start()
-        self.wait_status(SessionStatus.ERROR)
-        self.assertEqual(self.manager.get_snapshot(self.account.id).error, t("steam.session.playing_elsewhere"))
+        self.wait_status(SessionStatus.PAUSED)
+        self.assertIsNone(self.world.clients[0].played)
         self.assertEqual(len(self.world.clients), 1)
 
     def test_reconnect_while_another_device_plays_pauses_then_resumes(self):
@@ -483,6 +483,14 @@ class KickAndPauseTests(ManagerCase):
         second.say(EMsg.ClientPlayingSessionState, playing_blocked=False, playing_app=730)
         self.assertEqual(self.status(), SessionStatus.ACTIVE)
         self.assertTrue(self.database.get_account_stats(self.account.id).is_active)
+
+    def test_games_edited_while_running_are_sent_at_once(self):
+        self.start()
+        self.wait_status(SessionStatus.ACTIVE)
+        self.manager.update_games(self.database.update_account(self.account.id, "games", [440]))
+        client = self.world.clients[0]
+        self.wait_for(lambda: client.played == [440], "new games")
+        self.assertEqual(len(self.world.clients), 1)
 
     def test_events_of_a_replaced_client_are_ignored(self):
         self.start()

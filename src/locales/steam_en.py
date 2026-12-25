@@ -6,10 +6,10 @@ MESSAGES = {
     "steam.duration.seconds": "{count} s",
 
     # --- alerts sent to the owner
-    "steam.alert.blocked": "Steam blocked the game in this session: the account is playing on another device.",
+    "steam.alert.blocked": 'You started a game on another device.',
     "steam.alert.left_game": "Steam reported that the game was closed.",
-    "steam.alert.boost_paused": "{reason} Boost time tracking is paused; the connection is kept.",
-    "steam.alert.playing_elsewhere": "The account is playing on another device. Boost time tracking is paused; the connection is kept.",
+    "steam.alert.boost_paused": '{reason} Boosting is paused and will resume by itself.',
+    "steam.alert.playing_elsewhere": 'You are playing on another device, so boosting is paused. It resumes by itself when you leave the game.',
     "steam.alert.outage": "Steam has been unreachable for {duration}. Still reconnecting automatically (attempt {attempt}).",
     "steam.alert.restored": "Steam connection restored after {duration}.",
     "steam.alert.guard_needed": "Sign-in needs your input: {hint}. Open the account in the bot.",
@@ -28,7 +28,6 @@ MESSAGES = {
     ),
     "steam.session.account_denied": "Steam does not allow this account to sign in ({name}, code {code}).",
     "steam.session.token_rejected": "Steam rejected the token sign-in ({name}, code {code}).",
-    "steam.session.playing_elsewhere": "Steam does not allow starting: the account is already playing on another device.",
     "steam.session.login_expired": "The sign-in confirmation timed out. Start the account again.",
     "steam.session.login_keeps_expiring": "The Steam sign-in confirmation request keeps expiring. Start the account again.",
     "steam.session.too_many_logins": (

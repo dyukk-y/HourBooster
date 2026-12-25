@@ -170,7 +170,7 @@ class RenderTests(LanguageCase):
         joined = "\n".join(self.render_all())
         self.assertIn("Буст идёт", joined)
         self.assertIn("Переподключение", joined)
-        self.assertIn("🛡 Steam Guard: <b>авто</b>", joined)
+        self.assertIn("<td>🛡 Steam Guard</td><td><b>авто</b></td>", joined)
         self.assertIn("English", joined)  # the toggle offers the other language
 
     def test_status_labels_start_with_an_emoji_and_a_space_in_both_languages(self):
@@ -257,7 +257,7 @@ class ToggleTests(unittest.IsolatedAsyncioTestCase):
 
     def last_screen(self):
         call = self.bot.edit_message_text.call_args
-        return call.kwargs["text"], keyboard_texts(call.kwargs["reply_markup"])
+        return call.kwargs["rich_message"].html, keyboard_texts(call.kwargs["reply_markup"])
 
     async def test_toggle_switches_language_saves_it_and_refreshes_everything(self):
         await self.controller.switch_language(1)
@@ -338,7 +338,7 @@ class ToggleTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(controller_module, "CODE_VIEW_SECONDS", 0.3):
             await self.controller.render_code(1, account.id, 0, True)
             await edits(3)
-            seen = [call.kwargs["text"] for call in self.bot.edit_message_text.await_args_list]
+            seen = [call.kwargs["rich_message"].html for call in self.bot.edit_message_text.await_args_list]
             self.assertEqual(len(set(seen)), len(seen))  # the countdown moves on every update
             for _ in range(400):  # the view times out, hides the code and stops editing
                 if "<code>" not in self.last_screen()[0]:

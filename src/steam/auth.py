@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+import random
 import time
 from typing import Optional
 
@@ -15,11 +16,15 @@ from steam.core.msg import MsgProto
 from steam.enums import EResult, EOSType
 from steam.enums.emsg import EMsg
 from steam.steamid import SteamID
-from steam.utils import ip4_to_int
 
 from ..i18n import Text
+from .websocket import WebSocketConnection, fetch_servers
 
 logger = logging.getLogger(__name__)
+
+# Tells Steam this logon apart from the owner's own PC, so neither one replaces the other's session.
+LOGIN_ID = random.randrange(1, 2 ** 31)
+MAX_GAMES = 32  # Steam counts hours for at most this many games at once
 
 
 # Steam is busy or throttling; the same request is worth repeating later without user action.
@@ -134,34 +139,39 @@ class SteamAuth:
             "client_id": self.client_id, "request_id": self.request_id,
         })
         self.client_id = body.get("new_client_id") or self.client_id
-        refresh_token = body.get("refresh_token")
-        access_token = body.get("access_token")
-        if not refresh_token or not access_token:
-            raise AuthError(Text("steam.auth.unreachable"), transient=True)
-        return refresh_token, access_token
-
-    def generate_access_token(self, refresh_token, steam_id):
-        """Exchange the durable refresh token for a short-lived CM access token."""
-        body = self._call("GenerateAccessTokenForApp", {
-            "refresh_token": refresh_token,
-            "steamid": str(steam_id),
-            "renewal_type": 1,
-        })
-        access_token = body.get("access_token")
-        if not access_token:
-            raise AuthError(Text("steam.auth.unreachable"), transient=True)
-        return access_token
+        return body.get("refresh_token")
 
 
 class TokenSteamClient(SteamClient):
+    def __init__(self):
+        super().__init__()
+        self.connection = WebSocketConnection()
+
+    def connect(self, retry=0, delay=0):
+        """Connect over WebSocket to one of a few servers; False when none of them answers."""
+        if self.connected:
+            return True
+        for address in fetch_servers():
+            if not self.connection.connect(address):
+                continue
+            self.current_server_addr = address
+            self.connected = True
+            self.emit(self.EVENT_CONNECTED)
+            self._recv_loop = gevent.spawn(self._recv_messages)
+            self.channel_secured = True
+            self.emit(self.EVENT_CHANNEL_SECURED)
+            return True
+        return False
+
     def set_played_games(self, app_ids, custom_name=""):
+        app_ids = [int(app_id) for app_id in app_ids][:MAX_GAMES - (1 if custom_name else 0)]
         if not custom_name:
-            self.games_played(list(app_ids))
+            self.games_played(app_ids)
             return
         # Non-Steam shortcut ID used by node-steam-user for named games.
         games = [{"game_id": 15190414816125648896, "game_extra_info": custom_name}]
-        games.extend({"game_id": int(app_id)} for app_id in app_ids)
-        self.current_games_played = list(app_ids)
+        games.extend({"game_id": app_id} for app_id in app_ids)
+        self.current_games_played = app_ids
         self.send(MsgProto(EMsg.ClientGamesPlayed), {"games_played": games})
 
     def login_token(self, username, steam_id, refresh_token, cancelled=None):
@@ -185,23 +195,13 @@ class TokenSteamClient(SteamClient):
             return error
 
     def _logon(self, username, steam_id, refresh_token):
-        # Log the handshake stage so CM connection failures can be separated from logon rejection.
-        # Never log credentials, refresh tokens, Guard codes, or auth payloads.
-        self.last_logon_stage = "pre_login"
-        self.last_logon_result = None
+        # CM requires a refresh token issued for platform SteamClient, not a web access token.
         result = self._pre_login()
         if result != EResult.OK:
-            self.last_logon_result = int(result)
-            logger.warning("Steam CM pre-login failed: result=%s (%s), connected=%s",
-                           getattr(result, "name", str(result)), int(result), self.connected)
             return result
         self.username = username
         message = MsgProto(EMsg.ClientLogon)
-        # ValvePython's normal login uses a generic Individual/Public header SteamID.
-        message.header.steamid = SteamID(type='Individual', universe='Public')
-        # Match ValvePython's regular SteamClient.login() handshake fields.
-        message.body.account_name = username
-        message.body.obfuscated_private_ip.v4 = ip4_to_int(self.connection.local_address) ^ 0xF00DBAAD
+        message.header.steamid = SteamID(steam_id)
         message.body.protocol_version = 65580
         message.body.client_package_version = 1561159470
         message.body.client_os_type = EOSType.Windows10
@@ -209,30 +209,13 @@ class TokenSteamClient(SteamClient):
         message.body.should_remember_password = False
         message.body.supports_rate_limit_response = True
         message.body.chat_mode = self.chat_mode
-        message.body.eresult_sentryfile = EResult.FileNotFound
-        # Use the access token returned by PollAuthSessionStatus for the initial logon.
-        # Reconnects exchange the durable refresh token for a fresh app access token.
-        access_token = getattr(self, "_pending_access_token", None)
-        self._pending_access_token = None
-        if not access_token:
-            token_auth = SteamAuth()
-            try:
-                access_token = token_auth.generate_access_token(refresh_token, steam_id)
-            finally:
-                token_auth.close()
-        message.body.access_token = access_token
+        message.body.obfuscated_private_ip.v4 = LOGIN_ID
+        message.body.access_token = refresh_token  # the CM takes the refresh token here
         self.send(message)
-        self.last_logon_stage = "client_logon_response"
         response = self.wait_msg(EMsg.ClientLogOnResponse, timeout=30)
-        if response is None:
-            self.last_logon_result = int(EResult.Timeout)
-            logger.warning("Steam CM logon response timed out: connected=%s", self.connected)
-            return EResult.Timeout
-        result = EResult(response.body.eresult)
-        self.last_logon_result = int(result)
-        if result == EResult.OK:
+        if response and response.body.eresult == EResult.OK:
             self.sleep(0.5)
-        else:
-            logger.warning("Steam CM rejected ClientLogon: result=%s (%s), connected=%s",
-                           getattr(result, "name", str(result)), int(result), self.connected)
+        result = EResult(response.body.eresult) if response else EResult.Timeout
+        if result != EResult.OK:
+            logger.warning("Steam refused the logon: %s (%s)", result.name, int(result))
         return result

@@ -4,10 +4,9 @@ from aiogram.fsm.state import State, StatesGroup
 
 
 class AccountForm(StatesGroup):
-    add_title = State()
     add_username = State()
     add_password = State()
-    add_games = State()
+    games = State()  # the game picker: typed text is a name, a store link or App IDs
     edit_value = State()
     import_mafiles = State()
 
