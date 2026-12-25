@@ -121,6 +121,15 @@ class GamePickerTests(ControllerCase):
         await self.press("gpri:{0}:730:0".format(self.account.id))
         self.assertEqual(self.database.get_account(self.account.id).priority_game, 0)
 
+    async def test_goal_and_online_status(self):
+        await self.press("online:{0}:0".format(self.account.id))
+        self.assertTrue(self.database.get_account(self.account.id).online)
+        await self.press("goal:{0}:730:0".format(self.account.id))
+        await self.controller.goal_input(self.message("abc"), self.state)
+        await self.controller.goal_input(self.message("1,5"), self.state)
+        self.assertEqual(self.database.game_hours(self.account.id)[730][2], 5400)
+        self.assertIn("0.0 / 1.5", self.last_screen()[0])
+
     async def test_search_offers_buttons_and_more_than_32_is_refused(self):
         await self.press("games:{0}:0".format(self.account.id))
         found = mock.AsyncMock(return_value=[(620, "Portal 2")])

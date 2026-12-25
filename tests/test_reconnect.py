@@ -502,6 +502,21 @@ class KickAndPauseTests(ManagerCase):
             self.wait_for(lambda: client.played == [570], "priority only")
             self.wait_for(lambda: client.played == [570, 730], "everything again")
 
+    def test_hours_are_booked_per_game_and_a_reached_goal_removes_the_game(self):
+        self.database.set_goal(self.account.id, 570, 0.5)
+        with mock.patch.object(steam_manager, "HOURS_FLUSH_SECONDS", 0.2):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            client = self.world.clients[0]
+            self.wait_for(lambda: client.played == [730], "goal reached")
+        self.assertEqual(self.database.get_account(self.account.id).games, (730,))
+        self.manager.stop(self.account.id)
+        self.wait_status(SessionStatus.STOPPED)
+        hours = self.database.game_hours(self.account.id)
+        self.assertGreater(hours[730][0], hours[570][0])
+        self.assertGreaterEqual(hours[570][0], 0.5)
+        self.assertEqual(hours[570][2], 0)
+
     def test_events_of_a_replaced_client_are_ignored(self):
         self.start()
         self.wait_status(SessionStatus.ACTIVE)

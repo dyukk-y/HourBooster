@@ -32,6 +32,7 @@ class Account:
     autostart: bool = False
     priority_game: int = 0  # App ID that runs all the time; 0 = no priority
     others_percent: int = 50  # share of the time the other games run when there is a priority
+    online: bool = False  # show the account to friends as online
 
 
 @dataclass(frozen=True)
@@ -104,7 +105,8 @@ class Database:
                 shared_secret TEXT NOT NULL DEFAULT '',
                 autostart INTEGER NOT NULL DEFAULT 0,
                 priority_game INTEGER NOT NULL DEFAULT 0,
-                others_percent INTEGER NOT NULL DEFAULT 50
+                others_percent INTEGER NOT NULL DEFAULT 50,
+                online INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS boost_sessions (
@@ -117,6 +119,16 @@ class Database:
 
             CREATE INDEX IF NOT EXISTS idx_boost_sessions_account
                 ON boost_sessions(account_id, started_at DESC);
+
+            -- goal and base are totals of "seconds": goal 0 means none, base is where the goal started
+            CREATE TABLE IF NOT EXISTS game_hours (
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                app_id INTEGER NOT NULL,
+                seconds REAL NOT NULL DEFAULT 0,
+                base REAL NOT NULL DEFAULT 0,
+                goal REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY (account_id, app_id)
+            );
 
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
@@ -141,6 +153,8 @@ class Database:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN priority_game INTEGER NOT NULL DEFAULT 0")
         if "others_percent" not in columns:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN others_percent INTEGER NOT NULL DEFAULT 50")
+        if "online" not in columns:
+            self._connection.execute("ALTER TABLE accounts ADD COLUMN online INTEGER NOT NULL DEFAULT 0")
         self._connection.commit()
 
     @staticmethod
@@ -169,6 +183,7 @@ class Database:
             autostart=bool(row["autostart"]),
             priority_game=int(row["priority_game"]),
             others_percent=int(row["others_percent"]),
+            online=bool(row["online"]),
         )
 
     @staticmethod
@@ -230,6 +245,35 @@ class Database:
                 "UPDATE accounts SET priority_game = ?, others_percent = ? WHERE id = ?",
                 (max(0, int(app_id)), min(100, max(0, int(others_percent))), int(account_id)),
             )
+
+    def set_online(self, account_id: int, online: bool) -> None:
+        with self._lock, self._connection:
+            self._connection.execute("UPDATE accounts SET online = ? WHERE id = ?", (int(online), int(account_id)))
+
+    def add_game_seconds(self, account_id: int, app_ids: Sequence[int], seconds: float) -> None:
+        with self._lock, self._connection:
+            self._connection.executemany(
+                "INSERT INTO game_hours(account_id, app_id, seconds) VALUES (?, ?, ?) "
+                "ON CONFLICT(account_id, app_id) DO UPDATE SET seconds = seconds + excluded.seconds",
+                [(int(account_id), int(app_id), float(seconds)) for app_id in app_ids],
+            )
+
+    def game_hours(self, account_id: int) -> Dict[int, Tuple[float, float, float]]:
+        """App ID -> (seconds boosted, seconds done towards the goal, goal length); no goal is length 0."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM game_hours WHERE account_id = ?", (int(account_id),)).fetchall()
+        return {row["app_id"]: (row["seconds"], row["seconds"] - row["base"] if row["goal"] else 0.0,
+                                row["goal"] - row["base"] if row["goal"] else 0.0) for row in rows}
+
+    def set_goal(self, account_id: int, app_id: int, seconds: float) -> None:
+        """Boost ``seconds`` more from now on; 0 removes the goal."""
+        with self._lock, self._connection:
+            self._connection.execute(
+                "INSERT OR IGNORE INTO game_hours(account_id, app_id) VALUES (?, ?)", (int(account_id), int(app_id)))
+            self._connection.execute(
+                "UPDATE game_hours SET base = seconds, goal = CASE WHEN ? > 0 THEN seconds + ? ELSE 0 END "
+                "WHERE account_id = ? AND app_id = ?", (seconds, seconds, int(account_id), int(app_id)))
 
     def set_autostart(self, account_id: int, enabled: bool) -> None:
         """Remember whether the owner wants this account running, so a restart can resume it."""

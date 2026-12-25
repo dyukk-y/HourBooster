@@ -11,7 +11,7 @@ from gevent import socket
 from gevent.server import StreamServer
 from gevent.ssl import SSLContext
 from steam.core.msg import MsgProto
-from steam.enums import EResult
+from steam.enums import EPersonaState, EResult
 from steam.enums.emsg import EMsg
 from steam.utils.proto import set_proto_bit
 from wsproto import ConnectionType, WSConnection
@@ -56,6 +56,7 @@ class WebSocketLogonTests(unittest.TestCase):
                     client = auth.TokenSteamClient()
                     outcome["result"] = client.login_token("user", 76561197960287930, "refresh")
                     client.set_played_games(list(range(1, 41)), "My game")
+                    client.change_status(persona_state=EPersonaState.Online)
                     client.sleep(0.3)
                     outcome["logged_on"] = client.logged_on
                     client.disconnect()
@@ -74,6 +75,8 @@ class WebSocketLogonTests(unittest.TestCase):
         self.assertEqual(outcome, {"result": EResult.OK, "logged_on": True})
         messages = dict(received)
         self.assertIn(EMsg.ClientLogon, messages)
+        status = MsgProto(EMsg.ClientChangeStatus, messages[EMsg.ClientChangeStatus])
+        self.assertEqual(status.body.persona_state, EPersonaState.Online)
         played = MsgProto(EMsg.ClientGamesPlayed, messages[EMsg.ClientGamesPlayed])
         self.assertEqual(len(played.body.games_played), auth.MAX_GAMES)
 

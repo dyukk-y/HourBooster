@@ -76,4 +76,6 @@ MESSAGES = {
     "steam.guard.other_login": "This maFile belongs to a different Steam login, check the file.",
     "steam.guard.otpauth_no_secret": "The otpauth link has no secret parameter.",
     "steam.guard.otpauth_unreadable": "Could not read the secret from the otpauth link.",
+    'steam.alert.goal': 'Goal reached: {hours} h in game {app_id}. Removed it from the list.',
+    'steam.alert.goal_last': 'Goal reached: {hours} h in game {app_id}. No other games left, the account is stopped.',
 }

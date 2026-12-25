@@ -119,4 +119,13 @@ MESSAGES = {
     'bot.edit.stop_first': '⏹️ Чтобы сменить это или удалить аккаунт, сначала остановите его.',
     'bot.games.priority_help': '☆ Нажмите на игру, чтобы сделать её приоритетной.',
     'bot.games.share_note': '⭐ идёт всё время, остальные {percent}% времени.',
+    'bot.button.online': '👁 Друзьям: в сети',
+    'bot.button.invisible': '👻 Друзьям: невидимка',
+    'bot.hours.header': 'Часы по играм',
+    'bot.hours.game': 'Игра',
+    'bot.hours.done': 'Набрано',
+    'bot.hours.goal': 'Цель, ч',
+    'bot.goal.help': '🏁 Нажмите на игру, чтобы задать цель по часам.',
+    'bot.goal.prompt': '<h3>🏁 {name}</h3>\nСколько <b>часов</b> набрать с этого момента? Например, <code>100</code>. Отправьте <code>0</code>, чтобы убрать цель.',
+    'bot.goal.invalid': '⚠️ Нужно число от 0 до 100000.',
 }

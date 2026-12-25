@@ -68,6 +68,8 @@ class Session:
     last_resume_at: float = 0.0
     sent_games: tuple = ()  # (App IDs, custom name) last reported to Steam
     games_since: float = 0.0  # start of the priority rotation
+    counted_at: Optional[float] = None  # per-game time is booked up to here; None while not boosting
+    sent_online: bool = False
     # Per session: survives reconnects.
     background: bool = False  # started by the bot itself (autostart): nobody is watching the screen
     ever_active: bool = False

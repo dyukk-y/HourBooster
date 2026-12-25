@@ -47,7 +47,7 @@ MAX_IMPORT_LINES = 15
 CODE_VIEW_SECONDS = 300
 LIVE_REFRESH_SECONDS = 5
 LIVE_FIELDS = ("title", "custom_game_name")  # safe to change while the account runs
-NAMED_ACTIONS = ("field", "gadd", "gdel", "gpri", "gshare")  # their callback data carries an argument before the page
+NAMED_ACTIONS = ("field", "gadd", "gdel", "gpri", "gshare", "goal")  # their callback data carries an argument before the page
 STORE_LINK = re.compile(r"(?:store\.steampowered\.com|steamcommunity\.com)/app/(\d+)")
 ID_LIST = re.compile(r"[\d\s,;]+")
 
@@ -99,6 +99,7 @@ class BoosterController:
         self.router.message.register(self.add_password, AccountForm.add_password)
         self.router.message.register(self.games_input, AccountForm.games)
         self.router.message.register(self.edit_value, AccountForm.edit_value)
+        self.router.message.register(self.goal_input, AccountForm.goal)
         self.router.message.register(self.import_mafiles, AccountForm.import_mafiles)
         self.router.message.register(self.guard_code, GuardCode.waiting)
         self.router.message.register(self.unknown_message, StateFilter(None))
@@ -187,6 +188,8 @@ class BoosterController:
             "gdone": self.finish_games,
             "gpri": self.set_priority,
             "gshare": self.set_priority,
+            "goal": self.ask_goal,
+            "online": self.toggle_online,
             "start": lambda chat, call, state: self.start_account(chat, call.account_id, call.page, state),
             "guard": lambda chat, call, state: self.prompt_guard(chat, call.account_id, call.page, state),
             "stop": lambda chat, call, state: self.stop_account(chat, call.account_id, call.page),
@@ -217,7 +220,8 @@ class BoosterController:
     async def _cancel(self, chat_id: int, state: FSMContext) -> None:
         """Leave a form; when it belonged to a login that waits for a code, cancel that login too."""
         data = await state.get_data()
-        picking = await state.get_state() == AccountForm.games.state  # leaving the picker stops nothing
+        # Leaving the game picker or the goal prompt stops nothing.
+        picking = await state.get_state() in (AccountForm.games.state, AccountForm.goal.state)
         await state.clear()
         page = self._page(data.get("page"))
         account_id = None
@@ -292,10 +296,16 @@ class BoosterController:
             return
         stats = self.database.get_account_stats(account.id)
         snapshot = self.sessions.get_snapshot(account.id)
+        hours = self.database.game_hours(account.id) if detailed else {}
+        if hours:
+            names = {**await self.game_names.get_names(list(hours)), **names}
+            if not self.ui.is_current_screen(chat_id):
+                return
+        goals = [(game, names.get(game, str(game))) for game in account.games] if detailed else []
         await self.ui.show_for_chat(
             chat_id,
-            account_text(account, stats, snapshot, detailed=detailed, game_names=names),
-            account_keyboard(account.id, snapshot, page, bool(account.shared_secret)),
+            account_text(account, stats, snapshot, detailed=detailed, game_names=names, hours=hours),
+            account_keyboard(account.id, snapshot, page, bool(account.shared_secret), account.online, goals),
         )
         if start_refresh and snapshot.status in LIVE_STATUSES:
             self.ui.start_live_refresh(
@@ -472,6 +482,49 @@ class BoosterController:
         else:
             await state.update_data(priority=priority, percent=percent)
         await self._render_games(chat_id, call.account_id, call.page, state)
+
+    async def toggle_online(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        account = self.database.get_account(call.account_id)
+        if account is not None:
+            self.database.set_online(account.id, not account.online)
+            self.sessions.update_live(self.database.get_account(account.id))
+        await self.render_account(chat_id, call.account_id, call.page, True)
+
+    async def ask_goal(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        account = self.database.get_account(call.account_id)
+        if account is None or not call.arg.isdigit() or int(call.arg) not in account.games:
+            await self.render_home(chat_id, call.page, True)
+            return
+        self.ui.stop_live_refresh(chat_id)
+        await state.clear()
+        await state.set_state(AccountForm.goal)
+        await state.update_data(account_id=account.id, app_id=int(call.arg), page=call.page)
+        await self._render_goal_prompt(chat_id, int(call.arg))
+
+    async def _render_goal_prompt(self, chat_id: int, app_id: int, note: str = "") -> None:
+        names = await self.game_names.get_names([app_id])
+        text = t("bot.goal.prompt", name=html.escape(names.get(app_id, "App {0}".format(app_id))))
+        if note:
+            text += "\n<blockquote>{0}</blockquote>".format(note)
+        await self.ui.show_for_chat(chat_id, text, form_keyboard())
+
+    async def goal_input(self, message: Message, state: FSMContext) -> None:
+        text = (message.text or "").strip().replace(",", ".")
+        await self._delete_input(message)
+        data = await state.get_data()
+        chat_id = self._chat_id(message)
+        try:
+            hours = float(text)
+            if not 0 <= hours <= 100000:
+                raise ValueError
+        except ValueError:
+            await self._render_goal_prompt(chat_id, int(data["app_id"]), t("bot.goal.invalid"))
+            return
+        account_id = int(data["account_id"])
+        if self.database.get_account(account_id):
+            self.database.set_goal(account_id, int(data["app_id"]), hours * 3600)
+        await state.clear()
+        await self.render_account(chat_id, account_id, self._page(data.get("page")), True, detailed=True)
 
     async def games_input(self, message: Message, state: FSMContext) -> None:
         text = (message.text or "").strip()

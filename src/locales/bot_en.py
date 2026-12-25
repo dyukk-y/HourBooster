@@ -119,4 +119,13 @@ MESSAGES = {
     'bot.edit.stop_first': '⏹️ Stop the account first to change this or delete it.',
     'bot.games.priority_help': '☆ Tap a game to make it the priority.',
     'bot.games.share_note': '⭐ runs all the time, the others {percent}% of it.',
+    'bot.button.online': '👁 Friends see: online',
+    'bot.button.invisible': '👻 Friends see: invisible',
+    'bot.hours.header': 'Hours per game',
+    'bot.hours.game': 'Game',
+    'bot.hours.done': 'Boosted',
+    'bot.hours.goal': 'Goal, h',
+    'bot.goal.help': '🏁 Tap a game to set an hour goal.',
+    'bot.goal.prompt': '<h3>🏁 {name}</h3>\nHow many <b>hours</b> to boost from now? For example <code>100</code>. Send <code>0</code> to remove the goal.',
+    'bot.goal.invalid': '⚠️ Send a number from 0 to 100000.',
 }

@@ -76,4 +76,6 @@ MESSAGES = {
     "steam.guard.other_login": "maFile принадлежит другому логину Steam, проверьте файл.",
     "steam.guard.otpauth_no_secret": "В otpauth-ссылке нет параметра secret.",
     "steam.guard.otpauth_unreadable": "Не удалось прочитать secret из otpauth-ссылки.",
+    'steam.alert.goal': 'Цель достигнута: {hours} ч в игре {app_id}. Убрал её из списка.',
+    'steam.alert.goal_last': 'Цель достигнута: {hours} ч в игре {app_id}. Других игр нет, аккаунт остановлен.',
 }

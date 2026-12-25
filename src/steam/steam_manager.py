@@ -8,6 +8,7 @@ import time
 from typing import Dict, Optional, Tuple
 
 from steam.client import EResult
+from steam.enums import EPersonaState
 from steam.enums.emsg import EMsg
 from .auth import AuthError, SteamAuth, THROTTLE_DELAY, TokenSteamClient, refresh_token_expiry
 from .guard import generate_code, seconds_to_next_window, steam_clock
@@ -35,6 +36,7 @@ TOKEN_MIN_LIFETIME = 600
 POLL_FAILURES_BEFORE_RETRY = 20
 SHUTDOWN_JOIN_TIMEOUT = 15.0
 RESUME_GAMES_INTERVAL = 30.0
+HOURS_FLUSH_SECONDS = 10.0       # how often per-game time is saved and goals are checked
 ROTATION_SECONDS = 1800.0        # with a priority game, the others run for their share of every such period
 
 TRANSIENT_RESULTS = frozenset({
@@ -243,6 +245,7 @@ class SteamSessionManager:
                 if session.status == SessionStatus.PAUSED:
                     self._database.start_boost(session.account.id)
                     session.boost_recorded = True
+                    session.counted_at = time.monotonic()
                     session.status = SessionStatus.ACTIVE
                     session.error = ""
 
@@ -266,7 +269,36 @@ class SteamSessionManager:
             games = (account.priority_game,) + others
         return games, account.custom_game_name
 
+    def _send_status(self, session: Session, client: TokenSteamClient) -> None:
+        session.sent_online = session.account.online
+        client.change_status(
+            persona_state=EPersonaState.Online if session.sent_online else EPersonaState.Invisible)
+
+    def _book_hours(self, session: Session) -> None:
+        """Credit the time since the last booking to the games Steam was told about."""
+        if session.counted_at is None or not session.sent_games:
+            return
+        now = time.monotonic()
+        self._database.add_game_seconds(session.account.id, session.sent_games[0], now - session.counted_at)
+        session.counted_at = now
+
+    def _check_goals(self, session: Session) -> None:
+        account = session.account
+        reached = [app_id for app_id, (_, done, goal) in self._database.game_hours(account.id).items()
+                   if goal and done >= goal and app_id in account.games]
+        for app_id in reached:
+            hours = self._database.game_hours(account.id)[app_id][2] / 3600
+            self._database.set_goal(account.id, app_id, 0)
+            left = [game for game in session.account.games if game != app_id]
+            if left:
+                session.account = self._database.update_account(account.id, "games", left)
+                self._notify(session, t("steam.alert.goal", app_id=app_id, hours="{0:g}".format(hours)), "ok")
+            else:  # nothing left to boost
+                self._notify(session, t("steam.alert.goal_last", app_id=app_id, hours="{0:g}".format(hours)), "ok")
+                self.stop(account.id)
+
     def _send_games(self, session: Session, client: TokenSteamClient) -> None:
+        self._book_hours(session)
         session.sent_games = self._games_now(session)
         client.set_played_games(*session.sent_games)
 
@@ -445,8 +477,15 @@ class SteamSessionManager:
     def _hold(self, session: Session, client: TokenSteamClient) -> None:
         while client.connected and client.logged_on and not session.cancelled.is_set():
             with self._lock:
-                if session.status == SessionStatus.ACTIVE and self._games_now(session) != session.sent_games:
-                    self._send_games(session, client)
+                if session.status == SessionStatus.ACTIVE:
+                    if (session.counted_at is not None
+                            and time.monotonic() - session.counted_at >= HOURS_FLUSH_SECONDS):
+                        self._book_hours(session)
+                        self._check_goals(session)
+                    if not session.cancelled.is_set() and self._games_now(session) != session.sent_games:
+                        self._send_games(session, client)
+                if session.account.online != session.sent_online:
+                    self._send_status(session, client)
             client.sleep(0.2)
         if not session.cancelled.is_set():
             # A trailing ClientLoggedOff is parsed in its own greenlet; let it land.
@@ -468,6 +507,8 @@ class SteamSessionManager:
     def _end_boost(self, session: Session) -> None:
         with self._lock:
             if session.boost_recorded:
+                self._book_hours(session)
+                session.counted_at = None
                 self._database.stop_boost(session.account.id)
                 session.boost_recorded = False
 
@@ -604,6 +645,7 @@ class SteamSessionManager:
         with self._lock:
             self._check_cancel(session)
             if session.playing_blocked:
+                session.sent_online = False
                 # Started or reconnected while another device plays: stay online and resume when Steam frees it.
                 session.blocked_pause = True
                 session.was_active = True
@@ -613,9 +655,14 @@ class SteamSessionManager:
                 self._notify(session, session.error)
                 return
             session.games_since = time.monotonic()
+            session.counted_at = None
+            session.sent_online = False
+            if session.account.online:
+                self._send_status(session, client)
             self._send_games(session, client)
             self._database.start_boost(session.account.id)
             session.boost_recorded = True
+            session.counted_at = time.monotonic()
             session.status = SessionStatus.ACTIVE
             session.error = ""
             session.was_active = True

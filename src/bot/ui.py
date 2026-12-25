@@ -117,7 +117,8 @@ def dashboard_text(rows: Iterable[tuple], total_accounts: int) -> str:
 
 
 def account_keyboard(account_id: int, snapshot: SessionSnapshot, page: int,
-                     has_guard_secret: bool = False) -> InlineKeyboardMarkup:
+                     has_guard_secret: bool = False, online: bool = False,
+                     goals: Iterable[tuple] = ()) -> InlineKeyboardMarkup:
     suffix = "{0}:{1}".format(account_id, page)
     awaiting = snapshot.status in (SessionStatus.AWAITING_GUARD, SessionStatus.AWAITING_EMAIL)
     if snapshot.status in (SessionStatus.ACTIVE, SessionStatus.CONNECTING, SessionStatus.RECONNECTING,
@@ -136,14 +137,17 @@ def account_keyboard(account_id: int, snapshot: SessionSnapshot, page: int,
     rows.extend([
         [_button(t("bot.button.games"), "games:" + suffix, "primary"),
          _button(t("bot.button.stats"), "stats:" + suffix)],
+        [_button(t("bot.button.online" if online else "bot.button.invisible"), "online:" + suffix)],
         [_button(t("bot.button.edit"), "edit:" + suffix), _button(t("bot.button.delete"), "delete:" + suffix)],
         [_button(t("bot.button.all_accounts"), "home:{0}".format(page))],
     ])
+    rows[1:1] = [[_button("🏁 " + _game_name(name, 30), "goal:{0}:{1}:{2}".format(account_id, app_id, page))]
+                 for app_id, name in goals]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def account_text(account: Account, stats: AccountStats, snapshot: SessionSnapshot, detailed: bool = False,
-                 game_names: Optional[Dict[int, str]] = None) -> str:
+                 game_names: Optional[Dict[int, str]] = None, hours: Optional[dict] = None) -> str:
     text = "<h3>🎮 {0}</h3>\n".format(html.escape(account.title))
     status = status_label(snapshot)
     info = [
@@ -186,7 +190,17 @@ def account_text(account: Account, stats: AccountStats, snapshot: SessionSnapsho
     text += "</ul>"
     if account.priority_game in account.games:
         text += "\n" + t("bot.games.share_note", percent=account.others_percent)
+    if detailed and hours:
+        text += "\n<h4>{0}</h4>\n<table bordered striped>\n<tr><th>{1}</th><th>{2}</th><th>{3}</th></tr>\n".format(
+            t("bot.hours.header"), t("bot.hours.game"), t("bot.hours.done"), t("bot.hours.goal"))
+        for app_id, (seconds, done, goal) in sorted(hours.items(), key=lambda item: -item[1][0]):
+            name = (game_names or {}).get(app_id, "App {0}".format(app_id))
+            progress = "{0:.1f} / {1:g}".format(done / 3600, round(goal / 3600, 2)) if goal else "—"
+            text += "<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>\n".format(
+                html.escape(_game_name(name, 30)), format_duration(seconds), progress)
+        text += "</table>"
     if detailed:
+        text += "\n" + t("bot.goal.help")
         text += "\n<footer>{0}</footer>".format(t("bot.account.stats_note"))
     return text
 
