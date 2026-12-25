@@ -15,7 +15,7 @@ from src.bot.controller import BoosterController
 from src.bot.notifications import send_session_alerts
 from src.config_manager import load_config, ConfigurationError
 from src.i18n import LANGUAGE_SETTING, set_language, t
-from src.storage import Database
+from src.storage import Database, StorageError
 from src.steam.steam_manager import SteamSessionManager
 
 
@@ -30,7 +30,12 @@ async def main(database_path: Path, setup: bool = False) -> None:
     configure_logging()
     logger = logging.getLogger(__name__)
 
-    database = Database(database_path)
+    try:
+        database = Database(database_path)
+    except StorageError as error:
+        raise ConfigurationError(str(error)) from None
+    if not database.encrypted:
+        logger.warning(t("core.main.not_encrypted"))
     set_language(database.get_setting(LANGUAGE_SETTING))
     try:
         app_config = load_config(database, setup)

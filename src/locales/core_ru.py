@@ -30,4 +30,8 @@ MESSAGES = {
     ),
     "core.main.started": "🎮 Steam Hour Booster запущен",
     "core.main.config_error": "Ошибка конфигурации: {error}",
+    'core.storage.key.missing': 'База зашифрована: задайте прежнюю переменную SECRET_KEY.',
+    'core.storage.key.short': 'SECRET_KEY должен быть не короче {length} символов.',
+    'core.storage.key.wrong': 'SECRET_KEY не подходит к этой базе.',
+    'core.main.not_encrypted': 'SECRET_KEY не задан: пароли хранятся без шифрования, токены входа не сохраняются.',
 }

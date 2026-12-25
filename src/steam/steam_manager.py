@@ -207,7 +207,7 @@ class SteamSessionManager:
     def __init__(self, database: Database) -> None:
         self._database = database
         self._sessions: Dict[int, Session] = {}
-        self._tokens: Dict[int, StoredToken] = {}  # refresh tokens never leave memory
+        self._tokens: Dict[int, StoredToken] = {}  # saved to disk only when encrypted
         self._lock = threading.RLock()
         self._logon_lock = threading.Lock()
         self._next_logon_at = 0.0
@@ -323,9 +323,10 @@ class SteamSessionManager:
                 session.account = account
 
     def forget_account(self, account_id: int) -> None:
-        """Drop the in-memory refresh token (credentials changed or the account was deleted)."""
+        """Drop the refresh token (credentials changed, Steam refused it or the account was deleted)."""
         with self._lock:
             self._tokens.pop(int(account_id), None)
+            self._database.delete_token(int(account_id))
 
     def start(self, account: Account, background: bool = False) -> SessionSnapshot:
         with self._lock:
@@ -582,8 +583,7 @@ class SteamSessionManager:
             if result in TRANSIENT_RESULTS:
                 raise Retry(Text("steam.retry.unavailable", name=result.name),
                              THROTTLE_DELAY if result in THROTTLED_RESULTS else 0.0)
-            with self._lock:
-                self._tokens.pop(account.id, None)
+            self.forget_account(account.id)
             stored = None
             if fresh:
                 raise AuthError(Text("steam.session.token_rejected", name=result.name, code=int(result)))
@@ -601,11 +601,14 @@ class SteamSessionManager:
         with self._lock:
             stored = self._tokens.get(account.id)
             if stored is None:
-                return None
+                saved = self._database.load_token(account.id)
+                if saved is None:
+                    return None
+                stored = self._tokens[account.id] = StoredToken(*saved)
             expiry = refresh_token_expiry(stored.token)
             if stored.fingerprint != fingerprint(account) or (
                     expiry is not None and expiry - time.time() < TOKEN_MIN_LIFETIME):
-                self._tokens.pop(account.id, None)
+                self.forget_account(account.id)
                 return None
             return stored
 
@@ -687,6 +690,7 @@ class SteamSessionManager:
             stored = StoredToken(fingerprint(account), token, steam_id)
             with self._lock:
                 self._tokens[account.id] = stored
+                self._database.save_token(account.id, stored.fingerprint, stored.token, stored.steam_id)
             return stored
         raise AuthError(Text("steam.session.login_keeps_expiring"))
 

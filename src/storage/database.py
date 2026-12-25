@@ -1,6 +1,7 @@
 """Thread-safe SQLite storage for accounts, boost time, and the one-message UI."""
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -10,6 +11,9 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..i18n import t
 from ..steam.guard import normalize_shared_secret
+from .crypto import MIN_PASSPHRASE, PREFIX, SecretBox
+
+SECRET_SETTINGS = ("telegram_token",)
 
 
 class StorageError(ValueError):
@@ -83,6 +87,11 @@ class Database:
             self._connection.execute("PRAGMA journal_mode = WAL")
             self._connection.execute("PRAGMA busy_timeout = 5000")
             self._create_schema()
+            try:
+                self._box = self._open_box(os.environ.get("SECRET_KEY", "").strip())
+            except StorageError:
+                self._connection.close()
+                raise
 
     def close(self) -> None:
         with self._lock:
@@ -130,6 +139,13 @@ class Database:
                 PRIMARY KEY (account_id, app_id)
             );
 
+            CREATE TABLE IF NOT EXISTS login_tokens (
+                account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                fingerprint TEXT NOT NULL,
+                token TEXT NOT NULL,
+                steam_id INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -157,12 +173,94 @@ class Database:
             self._connection.execute("ALTER TABLE accounts ADD COLUMN online INTEGER NOT NULL DEFAULT 0")
         self._connection.commit()
 
+    @property
+    def encrypted(self) -> bool:
+        return self._box is not None
+
+    def _open_box(self, passphrase: str) -> Optional[SecretBox]:
+        """Set up or check the key, and encrypt whatever is still stored as plain text."""
+        settings = dict(self._connection.execute("SELECT key, value FROM app_settings").fetchall())
+        if not passphrase:
+            if "secret_check" in settings:
+                raise StorageError(t("core.storage.key.missing"))
+            return None
+        if len(passphrase) < MIN_PASSPHRASE:
+            raise StorageError(t("core.storage.key.short", length=MIN_PASSPHRASE))
+        salt = bytes.fromhex(settings.get("secret_salt") or os.urandom(16).hex())
+        box = SecretBox(passphrase, salt)
+        if "secret_check" in settings:
+            try:
+                box.open(settings["secret_check"], "check")
+            except ValueError:
+                raise StorageError(t("core.storage.key.wrong")) from None
+
+        self._connection.execute("PRAGMA secure_delete = ON")
+        changed = 0
+        with self._connection:
+            self._connection.executemany(
+                "INSERT OR IGNORE INTO app_settings(key, value) VALUES (?, ?)",
+                (("secret_salt", salt.hex()), ("secret_check", box.seal("ok", "check"))),
+            )
+            for row in self._connection.execute("SELECT id, password, shared_secret FROM accounts").fetchall():
+                for column in ("password", "shared_secret"):
+                    value = row[column]
+                    if value and not value.startswith(PREFIX):
+                        self._connection.execute(
+                            "UPDATE accounts SET {0} = ? WHERE id = ?".format(column),
+                            (box.seal(value, column), row["id"]))
+                        changed += 1
+            for key in SECRET_SETTINGS:
+                if key in settings and not settings[key].startswith(PREFIX):
+                    self._connection.execute(
+                        "UPDATE app_settings SET value = ? WHERE key = ?", (box.seal(settings[key], key), key))
+                    changed += 1
+        if changed:  # drop the old plain text from free pages and the write-ahead log
+            self._connection.execute("VACUUM")
+            self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return box
+
+    def _seal(self, value: str, label: str) -> str:
+        return self._box.seal(value, label) if self._box and value else value
+
+    def _unseal(self, value: str, label: str) -> str:
+        if not value.startswith(PREFIX) or self._box is None:
+            return value
+        try:
+            return self._box.open(value, label)
+        except ValueError:
+            raise StorageError(t("core.storage.key.wrong")) from None
+
+    def save_token(self, account_id: int, fingerprint: str, token: str, steam_id: int) -> None:
+        """Keep a Steam login token across restarts; never written without encryption."""
+        if self._box is None:
+            return
+        with self._lock, self._connection:
+            self._connection.execute(
+                "INSERT OR REPLACE INTO login_tokens(account_id, fingerprint, token, steam_id) "
+                "SELECT id, ?, ?, ? FROM accounts WHERE id = ?",
+                (self._seal(fingerprint, "fingerprint"), self._seal(token, "token"), int(steam_id), int(account_id)),
+            )
+
+    def load_token(self, account_id: int) -> Optional[Tuple[str, str, int]]:
+        if self._box is None:
+            return None
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM login_tokens WHERE account_id = ?", (int(account_id),)).fetchone()
+        if row is None:
+            return None
+        return (self._unseal(row["fingerprint"], "fingerprint"), self._unseal(row["token"], "token"),
+                int(row["steam_id"]))
+
+    def delete_token(self, account_id: int) -> None:
+        with self._lock, self._connection:
+            self._connection.execute("DELETE FROM login_tokens WHERE account_id = ?", (int(account_id),))
+
     @staticmethod
     def _now(value: Optional[int] = None) -> int:
         return int(time.time()) if value is None else int(value)
 
-    @staticmethod
-    def _row_to_account(row: sqlite3.Row) -> Account:
+    def _row_to_account(self, row: sqlite3.Row) -> Account:
         try:
             games = tuple(int(value) for value in json.loads(row["games_json"]))
         except (TypeError, ValueError, json.JSONDecodeError) as error:
@@ -172,14 +270,14 @@ class Database:
             id=int(row["id"]),
             title=str(row["title"]),
             username=str(row["username"]),
-            password=str(row["password"]),
+            password=self._unseal(str(row["password"]), "password"),
             games=games,
             total_boost_seconds=int(row["total_boost_seconds"]),
             active_since=(int(row["active_since"]) if row["active_since"] is not None else None),
             created_at=int(row["created_at"]),
             updated_at=int(row["updated_at"]),
             custom_game_name=str(row["custom_game_name"]),
-            shared_secret=str(row["shared_secret"]),
+            shared_secret=self._unseal(str(row["shared_secret"]), "shared_secret"),
             autostart=bool(row["autostart"]),
             priority_game=int(row["priority_game"]),
             others_percent=int(row["others_percent"]),
@@ -305,7 +403,7 @@ class Database:
                     INSERT INTO accounts(title, username, password, games_json, created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (title, username, password, json.dumps(games), now, now),
+                    (title, username, self._seal(password, "password"), json.dumps(games), now, now),
                 )
         except sqlite3.IntegrityError as error:
             raise StorageError(t("core.storage.title.duplicate")) from error
@@ -356,8 +454,8 @@ class Database:
                             shared_secret = ?, updated_at = ?
                         WHERE id = ?
                         """,
-                        (title, username, password, json.dumps(normalised_games), custom_game_name,
-                         shared_secret, self._now(), int(account_id)),
+                        (title, username, self._seal(password, "password"), json.dumps(normalised_games), custom_game_name,
+                         self._seal(shared_secret, "shared_secret"), self._now(), int(account_id)),
                     )
             except sqlite3.IntegrityError as error:
                 raise StorageError(t("core.storage.title.duplicate")) from error
@@ -456,14 +554,14 @@ class Database:
             row = self._connection.execute(
                 "SELECT value FROM app_settings WHERE key = ?", (key,)
             ).fetchone()
-        return str(row["value"]) if row else None
+        return self._unseal(str(row["value"]), key) if row else None
 
     def set_settings(self, values: Dict[str, str]) -> None:
         with self._lock, self._connection:
             self._connection.executemany(
                 "INSERT INTO app_settings(key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                values.items(),
+                [(key, self._seal(value, key) if key in SECRET_SETTINGS else value) for key, value in values.items()],
             )
 
     def get_control_message(self, chat_id: int) -> Optional[int]:

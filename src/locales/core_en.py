@@ -30,4 +30,8 @@ MESSAGES = {
     ),
     "core.main.started": "🎮 Steam Hour Booster started",
     "core.main.config_error": "Configuration error: {error}",
+    'core.storage.key.missing': 'The database is encrypted: set the same SECRET_KEY variable as before.',
+    'core.storage.key.short': 'SECRET_KEY must be at least {length} characters long.',
+    'core.storage.key.wrong': 'SECRET_KEY does not match this database.',
+    'core.main.not_encrypted': 'SECRET_KEY is not set: passwords are stored unencrypted and login tokens are not kept.',
 }
