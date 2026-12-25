@@ -78,7 +78,7 @@ class _LoginRound:
         self._deadline: Optional[float] = None
         self._poll_failures = 0
 
-    def run(self) -> Tuple[str, int]:
+    def run(self) -> Tuple[str, str, int]:
         session = self._session
         while not session.codes.empty():
             session.codes.get_nowait()  # a code typed for an earlier request is useless here
@@ -168,7 +168,7 @@ class _LoginRound:
         self._session.codes.put((self._auto_code(resync=True), True))
         return True
 
-    def _poll(self) -> Optional[str]:
+    def _poll(self) -> Optional[Tuple[str, str]]:
         try:
             token = self._auth.poll()
         except AuthError as error:
@@ -556,9 +556,17 @@ class SteamSessionManager:
             session.blocked_pause = False
             session.status = self._busy_status(session)
         try:
+            # Keep the access token while retrying CM selection: TryAnotherCM does not
+            # invalidate the token. It is refreshed only when Steam explicitly rejects it.
             client._pending_access_token = stored.access_token
-            stored.access_token = None  # one-time token from the completed auth session
             result = client.login_token(account.username, stored.steam_id, stored.token, cancelled=session.cancelled)
+        except AuthError as error:
+            self._dispose(client)
+            with self._lock:
+                session.client = None
+            if error.transient:
+                raise Retry(message_of(error), error.retry_after) from None
+            raise
         except Exception as error:
             logger.warning(t("steam.log.logon_failed", account=account.id, error=type(error).__name__))
             self._dispose(client)
