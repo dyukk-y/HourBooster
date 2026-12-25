@@ -49,7 +49,9 @@ FATAL_RESULTS = frozenset({
     EResult.Banned, EResult.AccountNotFound, EResult.AccountDisabled, EResult.AccountLockedDown,
     EResult.AccountLogonDeniedVerifiedEmailRequired, EResult.RestrictedDevice, EResult.RegionLocked,
 })
-# Another client took the session; logging back in would kick the user out of their own Steam.
+# Another client took the session: stay away for a while, then come back. Games are never forced on
+# the owner: after logon Steam says whether another device is playing, and the session waits.
+KICKED_DELAY = 120.0
 KICKED_RESULTS = frozenset({EResult.LoggedInElsewhere, EResult.LogonSessionReplaced})
 
 
@@ -226,9 +228,8 @@ class SteamSessionManager:
             blocked = bool(message.body.playing_blocked)
             app_id = int(message.body.playing_app)
             session.playing_blocked = blocked
-            if session.status == SessionStatus.PAUSED and session.blocked_pause and not blocked and not app_id:
-                # The other device left; ask Steam to play our games again (rate-limited).
-                session.blocked_pause = False
+            if session.status == SessionStatus.PAUSED and not blocked and not app_id:
+                # The other device left; play our games again (rate-limited, the hold loop retries).
                 self._resume_games(session, client)
                 return
             lost_game = session.game_confirmed and not app_id
@@ -237,7 +238,8 @@ class SteamSessionManager:
                     return
                 self._end_boost(session)
                 session.status = SessionStatus.PAUSED
-                session.blocked_pause = blocked
+                if not blocked:  # give the owner a moment before taking the game slot again
+                    session.last_resume_at = time.monotonic()
                 session.error = Text("steam.alert.blocked" if blocked else "steam.alert.left_game")
                 self._notify(session, t("steam.alert.boost_paused", reason=session.error))
             elif not blocked and app_id:
@@ -255,6 +257,13 @@ class SteamSessionManager:
             return
         session.last_resume_at = now
         self._send_games(session, client)
+        self._database.start_boost(session.account.id)
+        session.boost_recorded = True
+        session.counted_at = time.monotonic()
+        session.status = SessionStatus.ACTIVE
+        session.error = ""
+        session.game_confirmed = False
+        self._notify(session, t("steam.alert.resumed"), "ok")
 
     @staticmethod
     def _games_now(session: Session) -> tuple:
@@ -445,7 +454,10 @@ class SteamSessionManager:
                     session.client = None
             self._check_cancel(session)
             if reason is not None and reason in KICKED_RESULTS:
-                raise AuthError(Text("steam.session.kicked"))
+                strikes = 0
+                self._kicked(session)
+                delay = KICKED_DELAY
+                continue
             strikes = 0 if time.monotonic() - connected_at >= STABLE_AFTER else strikes + 1
             self._connection_lost(session, reason)
             delay = RECONNECT_FIRST_DELAY if strikes == 0 else self._backoff(strikes)
@@ -478,6 +490,8 @@ class SteamSessionManager:
     def _hold(self, session: Session, client: TokenSteamClient) -> None:
         while client.connected and client.logged_on and not session.cancelled.is_set():
             with self._lock:
+                if session.status == SessionStatus.PAUSED and not session.playing_blocked:
+                    self._resume_games(session, client)
                 if session.status == SessionStatus.ACTIVE:
                     if (session.counted_at is not None
                             and time.monotonic() - session.counted_at >= HOURS_FLUSH_SECONDS):
@@ -525,6 +539,20 @@ class SteamSessionManager:
             session.error = Text("steam.session.connection_lost")
             detail = "" if reason is None else t("steam.log.connection_lost_detail", code=int(reason))
             logger.warning(t("steam.log.connection_lost", account=session.account.id, detail=detail))
+
+    def _kicked(self, session: Session) -> None:
+        with self._lock:
+            if session.cancelled.is_set():
+                return
+            session.status = SessionStatus.RECONNECTING
+            session.down_since = time.time()
+            session.reconnect_attempt = 0
+            session.retry_at = time.time() + KICKED_DELAY
+            session.error = Text("steam.session.kicked")
+            if (session.last_kick_alert is None
+                    or time.monotonic() - session.last_kick_alert >= OUTAGE_ALERT_COOLDOWN):
+                session.last_kick_alert = time.monotonic()
+                self._notify(session, session.error)
 
     def _attempt_failed(self, session: Session, reason: object) -> None:
         with self._lock:
@@ -624,7 +652,6 @@ class SteamSessionManager:
             session.playing_blocked = False
             session.game_confirmed = False
             session.was_active = False
-            session.blocked_pause = False
             session.status = self._busy_status(session)
         try:
             result = client.login_token(account.username, stored.steam_id, stored.token, cancelled=session.cancelled)
@@ -650,7 +677,6 @@ class SteamSessionManager:
             if session.playing_blocked:
                 session.sent_online = False
                 # Started or reconnected while another device plays: stay online and resume when Steam frees it.
-                session.blocked_pause = True
                 session.was_active = True
                 session.ever_active = True
                 session.status = SessionStatus.PAUSED

@@ -63,9 +63,9 @@ class Session:
     was_active: bool = False
     game_confirmed: bool = False
     playing_blocked: bool = False
-    blocked_pause: bool = False
     logoff_result: Optional[int] = None
     last_resume_at: float = 0.0
+    last_kick_alert: Optional[float] = None
     sent_games: tuple = ()  # (App IDs, custom name) last reported to Steam
     games_since: float = 0.0  # start of the priority rotation
     counted_at: Optional[float] = None  # per-game time is booked up to here; None while not boosting

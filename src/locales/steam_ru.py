@@ -21,11 +21,8 @@ MESSAGES = {
     "steam.session.connection_lost": "Соединение со Steam потеряно. Переподключаюсь автоматически.",
     "steam.session.no_connection": "Нет связи со Steam: {reason} Повторяю попытки.",
     "steam.session.failed": "Не удалось завершить вход или Steam-сессию. Повторите запуск.",
-    "steam.session.kicked": (
-        "Steam закрыл сессию: аккаунт вошёл в Steam на другом устройстве или компьютере. "
-        "Автопереподключение отключено, чтобы не вытеснять вас из Steam. "
-        "Запустите аккаунт вручную, когда он освободится."
-    ),
+    "steam.session.kicked": 'Steam закрыл сессию: аккаунт вошёл на другом устройстве. Вернусь сам через пару минут; если вы играете, подожду, пока выйдете.',
+    "steam.alert.resumed": 'Накрутка продолжается.',
     "steam.session.account_denied": "Steam не пускает этот аккаунт ({name}, код {code}).",
     "steam.session.token_rejected": "Steam отклонил вход по токену ({name}, код {code}).",
     "steam.session.login_expired": "Время подтверждения входа истекло. Запустите аккаунт заново.",

@@ -21,11 +21,8 @@ MESSAGES = {
     "steam.session.connection_lost": "Connection to Steam lost. Reconnecting automatically.",
     "steam.session.no_connection": "Cannot reach Steam: {reason} Retrying.",
     "steam.session.failed": "Could not complete the sign-in or the Steam session. Please start it again.",
-    "steam.session.kicked": (
-        "Steam closed the session: the account signed in to Steam on another device or computer. "
-        "Automatic reconnection is turned off so you are not kicked out of Steam. "
-        "Start the account manually once it is free."
-    ),
+    "steam.session.kicked": 'Steam closed the session: the account signed in on another device. I will be back in a couple of minutes and wait if you are playing.',
+    "steam.alert.resumed": 'Boosting resumed.',
     "steam.session.account_denied": "Steam does not allow this account to sign in ({name}, code {code}).",
     "steam.session.token_rejected": "Steam rejected the token sign-in ({name}, code {code}).",
     "steam.session.login_expired": "The sign-in confirmation timed out. Start the account again.",

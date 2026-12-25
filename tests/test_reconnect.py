@@ -443,19 +443,27 @@ class LoginRoundTests(ManagerCase):
 
 
 class KickAndPauseTests(ManagerCase):
-    def test_logged_in_elsewhere_stops_auto_reconnect(self):
-        self.start()
-        self.wait_status(SessionStatus.ACTIVE)
-        client = self.world.clients[0]
-        client.say(EMsg.ClientLoggedOff, eresult=int(EResult.LoggedInElsewhere))
-        client.drop()
-        self.wait_status(SessionStatus.ERROR)
-        time.sleep(0.1)
-        self.assertEqual(len(self.world.clients), 1)
-        alerts = self.drain_alerts()
-        self.assertEqual(len(alerts), 1)
-        self.assertEqual(alerts[0][2], t("steam.session.kicked"))
-        self.assertFalse(self.database.get_account_stats(self.account.id).is_active)
+    def test_logged_in_elsewhere_comes_back_later(self):
+        with mock.patch.object(steam_manager, "KICKED_DELAY", 0.2):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            client = self.world.clients[0]
+            client.say(EMsg.ClientLoggedOff, eresult=int(EResult.LoggedInElsewhere))
+            client.drop()
+            self.wait_for(lambda: len(self.world.clients) == 2, "second client")
+            self.wait_status(SessionStatus.ACTIVE)
+        self.assertEqual([alert[2] for alert in self.drain_alerts()], [t("steam.session.kicked")])
+
+    def test_boosting_resumes_after_the_owner_quits_the_game(self):
+        with mock.patch.object(steam_manager, "RESUME_GAMES_INTERVAL", 0.3):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            client = self.world.clients[0]
+            for blocked in (True, False):  # also twice in a row, faster than the resume interval
+                client.say(EMsg.ClientPlayingSessionState, playing_blocked=True, playing_app=730)
+                self.wait_status(SessionStatus.PAUSED)
+                client.say(EMsg.ClientPlayingSessionState, playing_blocked=False, playing_app=0)
+                self.wait_status(SessionStatus.ACTIVE)
 
     def test_first_start_while_another_device_plays_waits_for_it(self):
         self.world.logon_hook = lambda client: client.say(
