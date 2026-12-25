@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 import time
 from typing import Optional
 
@@ -17,6 +18,8 @@ from steam.steamid import SteamID
 from steam.utils import ip4_to_int
 
 from ..i18n import Text
+
+logger = logging.getLogger(__name__)
 
 
 # Steam is busy or throttling; the same request is worth repeating later without user action.
@@ -166,9 +169,15 @@ class TokenSteamClient(SteamClient):
             return error
 
     def _logon(self, username, steam_id, refresh_token):
-        # CM requires a refresh token issued for platform SteamClient, not a web access token.
+        # Log the handshake stage so CM connection failures can be separated from logon rejection.
+        # Never log credentials, refresh tokens, Guard codes, or auth payloads.
+        self.last_logon_stage = "pre_login"
+        self.last_logon_result = None
         result = self._pre_login()
         if result != EResult.OK:
+            self.last_logon_result = int(result)
+            logger.warning("Steam CM pre-login failed: result=%s (%s), connected=%s",
+                           getattr(result, "name", str(result)), int(result), self.connected)
             return result
         self.username = username
         message = MsgProto(EMsg.ClientLogon)
@@ -187,7 +196,17 @@ class TokenSteamClient(SteamClient):
         message.body.eresult_sentryfile = EResult.FileNotFound
         message.body.access_token = refresh_token
         self.send(message)
+        self.last_logon_stage = "client_logon_response"
         response = self.wait_msg(EMsg.ClientLogOnResponse, timeout=30)
-        if response and response.body.eresult == EResult.OK:
+        if response is None:
+            self.last_logon_result = int(EResult.Timeout)
+            logger.warning("Steam CM logon response timed out: connected=%s", self.connected)
+            return EResult.Timeout
+        result = EResult(response.body.eresult)
+        self.last_logon_result = int(result)
+        if result == EResult.OK:
             self.sleep(0.5)
-        return EResult(response.body.eresult) if response else EResult.Timeout
+        else:
+            logger.warning("Steam CM rejected ClientLogon: result=%s (%s), connected=%s",
+                           getattr(result, "name", str(result)), int(result), self.connected)
+        return result
