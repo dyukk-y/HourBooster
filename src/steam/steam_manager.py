@@ -95,7 +95,8 @@ class _LoginRound:
                     break
                 session.cancelled.wait(self._auth.interval)
             self._record_success()
-            return token, self._auth.steam_id
+            refresh_token, access_token = token
+            return refresh_token, access_token, self._auth.steam_id
         finally:
             self._auth.close()
 
@@ -555,6 +556,8 @@ class SteamSessionManager:
             session.blocked_pause = False
             session.status = self._busy_status(session)
         try:
+            client._pending_access_token = stored.access_token
+            stored.access_token = None  # one-time token from the completed auth session
             result = client.login_token(account.username, stored.steam_id, stored.token, cancelled=session.cancelled)
         except Exception as error:
             logger.warning(t("steam.log.logon_failed", account=account.id, error=type(error).__name__))
@@ -604,13 +607,15 @@ class SteamSessionManager:
         carried: Optional[str] = None
         for _ in range(4):
             try:
-                token, steam_id = _LoginRound(self, session, interactive, carried).run()
+                refresh_token, access_token, steam_id = _LoginRound(
+                    self, session, interactive, carried
+                ).run()
             except AuthExpired as expired:
                 if interactive and expired.carried_code is None and not account.shared_secret:
                     raise AuthError(Text("steam.session.login_expired")) from None
                 carried = expired.carried_code
                 continue
-            stored = StoredToken(fingerprint(account), token, steam_id)
+            stored = StoredToken(fingerprint(account), refresh_token, steam_id, access_token)
             with self._lock:
                 self._tokens[account.id] = stored
             return stored
