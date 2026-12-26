@@ -2,12 +2,13 @@
 
 import asyncio
 import logging
+import time
 from contextvars import ContextVar
-from typing import Awaitable, Callable, Dict
+from typing import Awaitable, Callable, Dict, Optional
 
 from aiogram import Bot
 from aiogram.exceptions import (
-    TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError,
+    TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError,
     TelegramRetryAfter, TelegramServerError,
 )
 from aiogram.types import InlineKeyboardMarkup, Message
@@ -17,6 +18,11 @@ from ..storage import Database
 from .rich import to_plain, to_rich
 
 logger = logging.getLogger(__name__)
+
+# Telegram blocks edits for hours when one message is edited all day long, so an open screen that
+# nobody touches is refreshed less and less often: (up to this many seconds after opening, interval).
+REFRESH_STEPS = ((60, 5), (600, 30))
+REFRESH_IDLE = 600
 
 
 class SingleMessageUI:
@@ -29,6 +35,9 @@ class SingleMessageUI:
         self._screen_versions: Dict[int, int] = {}
         self._screen_context = ContextVar("screen_context", default=None)
         self._message_locks: Dict[int, asyncio.Lock] = {}
+        self._shown: Dict[int, tuple] = {}  # chat -> (message ID, text, keyboard) as last sent
+        self._edits_blocked: Dict[int, float] = {}  # chat -> monotonic time when edits are allowed again
+        self._sends_blocked: Dict[int, float] = {}
 
     async def navigation_middleware(self, handler, event, data):
         message = getattr(event, "message", None) or event
@@ -51,12 +60,13 @@ class SingleMessageUI:
     async def show_for_chat(
         self, chat_id: int, text: str, keyboard: InlineKeyboardMarkup
     ) -> None:
+        background = self._refresh_tasks.get(int(chat_id)) is asyncio.current_task()
         async with self._message_locks.setdefault(int(chat_id), asyncio.Lock()):
             if not self.is_current_screen(chat_id):
                 return
             # Finish an in-flight Telegram edit before allowing the next screen
             # to send its edit, even if its refresh task was just cancelled.
-            update = asyncio.create_task(self._show_for_chat(chat_id, text, keyboard))
+            update = asyncio.create_task(self._show_for_chat(chat_id, text, keyboard, background))
             try:
                 await asyncio.shield(update)
             except asyncio.CancelledError:
@@ -66,13 +76,26 @@ class SingleMessageUI:
                     raise
 
     async def _show_for_chat(
-        self, chat_id: int, text: str, keyboard: InlineKeyboardMarkup
+        self, chat_id: int, text: str, keyboard: InlineKeyboardMarkup, background: bool = False
     ) -> None:
         message_id = self._database.get_control_message(chat_id)
-        if message_id is not None:
+        screen = (message_id, text, keyboard)
+        if background and self._shown.get(chat_id) == screen:
+            return
+        blocked = time.monotonic() < self._edits_blocked.get(chat_id, float("-inf"))
+        if blocked and background:
+            return
+        if message_id is not None and not blocked:
             try:
                 await self._edit(chat_id, message_id, text, keyboard)
+                self._shown[chat_id] = screen
                 return
+            except TelegramRetryAfter as error:
+                self._edits_blocked[chat_id] = time.monotonic() + error.retry_after
+                logger.warning(t("bot.log.edits_blocked", seconds=error.retry_after))
+                if background:
+                    return
+                blocked = True
             except TelegramBadRequest as error:
                 if "message is not modified" in str(error).lower():
                     return
@@ -82,15 +105,30 @@ class SingleMessageUI:
 
         if not self.is_current_screen(chat_id):
             return
+        if time.monotonic() < self._sends_blocked.get(chat_id, float("-inf")):
+            return
         try:
-            message = await self._bot.send_rich_message(
+            message = await self._send(chat_id, text, keyboard)
+        except TelegramRetryAfter as error:
+            self._sends_blocked[chat_id] = time.monotonic() + error.retry_after
+            logger.warning(t("bot.log.sends_blocked", seconds=error.retry_after))
+            return
+        self._database.set_control_message(chat_id, message.message_id)
+        self._shown[chat_id] = (message.message_id, text, keyboard)
+        if blocked and message_id is not None:  # the new message replaces the one that cannot be edited
+            try:
+                await self._bot.delete_message(chat_id=chat_id, message_id=message_id)
+            except TelegramAPIError:
+                pass
+
+    async def _send(self, chat_id: int, text: str, keyboard: InlineKeyboardMarkup) -> Message:
+        try:
+            return await self._bot.send_rich_message(
                 chat_id=chat_id, rich_message=to_rich(text), reply_markup=keyboard)
         except TelegramBadRequest as error:
             logger.info("Rich message refused, sending plain text: %s", error)
-            message = await self._bot.send_message(
+            return await self._bot.send_message(
                 chat_id=chat_id, text=to_plain(text), reply_markup=keyboard, parse_mode="HTML")
-        self._database.set_control_message(chat_id, message.message_id)
-        return
 
     async def _edit(self, chat_id: int, message_id: int, text: str, keyboard: InlineKeyboardMarkup) -> None:
         try:
@@ -105,13 +143,14 @@ class SingleMessageUI:
                 parse_mode="HTML")
 
     def start_live_refresh(
-        self, chat_id: int, renderer: Callable[[], Awaitable[None]], interval: int = 2
+        self, chat_id: int, renderer: Callable[[], Awaitable[None]], interval: Optional[int] = None
     ) -> None:
+        """Refresh the screen by REFRESH_STEPS, or every ``interval`` seconds for a screen that ends by itself."""
         if not self.is_current_screen(chat_id):
             return
         self.stop_live_refresh(chat_id)
         self._refresh_tasks[int(chat_id)] = asyncio.create_task(
-            self._refresh_loop(int(chat_id), renderer, max(2, int(interval)))
+            self._refresh_loop(int(chat_id), renderer, interval)
         )
 
     def stop_live_refresh(self, chat_id: int) -> None:
@@ -122,10 +161,16 @@ class SingleMessageUI:
             task.cancel()
 
     async def _refresh_loop(
-        self, chat_id: int, renderer: Callable[[], Awaitable[None]], interval: int
+        self, chat_id: int, renderer: Callable[[], Awaitable[None]], fixed: Optional[int]
     ) -> None:
+        opened_at = time.monotonic()
+
+        def pace() -> int:
+            open_for = time.monotonic() - opened_at
+            return fixed or next((step for limit, step in REFRESH_STEPS if open_for < limit), REFRESH_IDLE)
+
         failures = 0
-        delay = interval
+        delay = pace()
         try:
             while True:
                 await asyncio.sleep(delay)
@@ -136,6 +181,7 @@ class SingleMessageUI:
                     await renderer()
                 except (TelegramNetworkError, TelegramServerError, TelegramRetryAfter) as error:
                     failures += 1
+                    interval = pace()
                     if isinstance(error, TelegramRetryAfter):
                         delay = max(interval, error.retry_after)
                     else:
@@ -148,7 +194,7 @@ class SingleMessageUI:
                 if failures:
                     logger.info(t("bot.log.refresh_restored", chat_id=chat_id, failures=failures))
                 failures = 0
-                delay = interval
+                delay = pace()
         except asyncio.CancelledError:
             raise
         except TelegramForbiddenError:

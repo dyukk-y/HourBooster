@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 MAX_GUARD_FILE_BYTES = 64 * 1024
 MAX_IMPORT_LINES = 15
 CODE_VIEW_SECONDS = 300
-LIVE_REFRESH_SECONDS = 5
+CODE_REFRESH_SECONDS = 5
 MAX_SKIPS = 50
 LIVE_FIELDS = ("title", "custom_game_name")  # safe to change while the account runs
 NAMED_ACTIONS = ("field", "gadd", "gdel", "gpri", "gshare", "goal", "achone", "achspeed", "skipadd", "skipdel",
@@ -161,7 +161,10 @@ class BoosterController:
         await self.render_home(self._chat_id(message), 0, True)
 
     async def handle_callback(self, callback: CallbackQuery, state: FSMContext) -> None:
-        await callback.answer()
+        try:
+            await callback.answer()
+        except TelegramAPIError:
+            pass  # too old after a restart, or rate-limited: the button itself still works
         if callback.message is None:
             return
 
@@ -309,7 +312,6 @@ class BoosterController:
             self.ui.start_live_refresh(
                 chat_id,
                 lambda: self.render_home(chat_id, page, False),
-                interval=LIVE_REFRESH_SECONDS,
             )
         elif not has_live:
             self.ui.stop_live_refresh(chat_id)
@@ -343,7 +345,6 @@ class BoosterController:
             self.ui.start_live_refresh(
                 chat_id,
                 lambda: self.render_account(chat_id, account.id, page, False, detailed),
-                interval=LIVE_REFRESH_SECONDS,
             )
         elif snapshot.status not in LIVE_STATUSES:
             self.ui.stop_live_refresh(chat_id)
@@ -378,7 +379,7 @@ class BoosterController:
             self.ui.start_live_refresh(
                 chat_id,
                 lambda: self.render_code(chat_id, account_id, page, False, opened_at),
-                interval=2,
+                interval=CODE_REFRESH_SECONDS,
             )
 
     async def _form(self, chat_id: int, key: str, note: str = "") -> None:
@@ -558,7 +559,7 @@ class BoosterController:
 
     def _refresh_while(self, chat_id: int, start: bool, live: bool, render) -> None:
         if start and live:
-            self.ui.start_live_refresh(chat_id, render, interval=LIVE_REFRESH_SECONDS)
+            self.ui.start_live_refresh(chat_id, render)
         elif not live:
             self.ui.stop_live_refresh(chat_id)
 
@@ -626,8 +627,7 @@ class BoosterController:
         )
         if start_refresh and snapshot.achievements:
             self.ui.start_live_refresh(
-                chat_id, lambda: self.render_achievements(chat_id, account_id, page, False),
-                interval=LIVE_REFRESH_SECONDS)
+                chat_id, lambda: self.render_achievements(chat_id, account_id, page, False))
         elif not snapshot.achievements:
             self.ui.stop_live_refresh(chat_id)
 

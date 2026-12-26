@@ -202,4 +202,6 @@ MESSAGES = {
     'bot.check.ok': 'works',
     'bot.check.start_first': 'Start the account, wait for it to sign in, then check again.',
     'bot.check.note': 'The check only reads: it unlocks, claims and spends nothing.',
+    'bot.log.edits_blocked': 'Telegram blocked editing for {seconds} s. Until then screens come as a new message.',
+    'bot.log.sends_blocked': 'Telegram blocked sending for {seconds} s. Boosting goes on.',
 }
