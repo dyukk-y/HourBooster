@@ -96,10 +96,9 @@ def import_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def dashboard_text(rows: Iterable[tuple], total_accounts: int) -> str:
+def dashboard_text(rows: Iterable[tuple], total_accounts: int, active: int, total_seconds: int) -> str:
+    """``rows`` is one page; the numbers are for all accounts."""
     rows = list(rows)
-    active = sum(1 for _, _, snapshot in rows if snapshot.status == SessionStatus.ACTIVE)
-    total_seconds = sum(stats.total_seconds for _, stats, _ in rows)
     text = t("bot.dashboard.header") + "\n"
     if not rows:
         return text + t("bot.dashboard.empty")
@@ -118,7 +117,7 @@ def dashboard_text(rows: Iterable[tuple], total_accounts: int) -> str:
 
 def account_keyboard(account_id: int, snapshot: SessionSnapshot, page: int,
                      has_guard_secret: bool = False, online: bool = False,
-                     goals: Iterable[tuple] = (), farm: bool = False) -> InlineKeyboardMarkup:
+                     goals: Iterable[tuple] = (), farm: bool = False, autopilot: bool = False) -> InlineKeyboardMarkup:
     suffix = "{0}:{1}".format(account_id, page)
     awaiting = snapshot.status in (SessionStatus.AWAITING_GUARD, SessionStatus.AWAITING_EMAIL)
     if snapshot.status in (SessionStatus.ACTIVE, SessionStatus.CONNECTING, SessionStatus.RECONNECTING,
@@ -131,9 +130,13 @@ def account_keyboard(account_id: int, snapshot: SessionSnapshot, page: int,
 
     rows = [[primary]]
     if awaiting:
+        if snapshot.login_lapsed:
+            rows.append([_button(t("bot.button.renew_login"), "renew:" + suffix)])
         rows.append([_button(t("bot.button.cancel_login"), "cancel_login:" + suffix)])
     if has_guard_secret:
         rows.append([_button(t("bot.button.show_code"), "code:" + suffix)])
+    rows.append([_button(t("bot.button.autopilot_on" if autopilot else "bot.button.autopilot_off"), "auto:" + suffix,
+                         "success" if autopilot else None)])
     rows.extend([
         [_button(t("bot.button.games"), "games:" + suffix, "primary"),
          _button(t("bot.button.stats"), "stats:" + suffix)],
@@ -176,11 +179,16 @@ def account_text(account: Account, stats: AccountStats, snapshot: SessionSnapsho
     if account.farm_cards:
         cards, games = snapshot.cards_left
         text += (t("bot.cards.left", cards=cards, games=games, now=t(
-            "bot.cards.now_cards" if snapshot.cards_now else "bot.cards.now_hours")) if cards else t("bot.cards.waiting")) + "\n"
+            "bot.cards.now_cards" if snapshot.cards_now else "bot.cards.now_hours")) if cards else t(
+                "bot.cards." + (snapshot.cards_state or "waiting"))) + "\n"
+        if cards and snapshot.cards_state == "failing":
+            text += t("bot.cards.failing") + "\n"
     if snapshot.achievements:
         text += achievements_line(snapshot.achievements) + "\n"
 
-    if snapshot.guard_type == "confirmation":
+    if snapshot.login_lapsed:
+        pass  # the message below says what to do
+    elif snapshot.guard_type == "confirmation":
         text += t("bot.account.guard_confirmation") + "\n"
     elif snapshot.guard_type == "mobile":
         text += t("bot.account.guard_mobile") + "\n"
@@ -320,8 +328,13 @@ def skips_keyboard(account_id: int, page: int, games: list, names: Dict[int, str
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def bonuses_text(account: Account) -> str:
-    return "<h3>{0}</h3>\n{1}".format(t("bot.bonus.title", title=html.escape(account.title)), t("bot.bonus.help"))
+def bonuses_text(account: Account, failed: tuple = ()) -> str:
+    text = "<h3>{0}</h3>\n{1}".format(t("bot.bonus.title", title=html.escape(account.title)), t("bot.bonus.help"))
+    failed = [name for name in failed if getattr(account, name)]
+    if failed:
+        text += "\n<blockquote>{0}</blockquote>".format(t("bot.bonus.failed", names=", ".join(
+            t("bot.bonus." + name) for name in failed)))
+    return text
 
 
 def bonuses_keyboard(account: Account, page: int) -> InlineKeyboardMarkup:

@@ -34,7 +34,7 @@ Steam Hour Booster is a Telegram bot for managing Steam accounts: it runs select
 - Autostart: after the bot (or the PC) restarts, accounts that were running and not stopped by hand start again by themselves.
 - Custom Steam status name (shown as a non-Steam game, listed before the configured App IDs).
 - Per-account statistics and completed-session history.
-- Owner alerts on a long outage and its recovery, when a code is needed, and when a session is stopped for a reason.
+- Urgent alerts only when you are needed; everything else in one silent summary a day.
 - Resilient live card refresh: retries after transient Telegram network errors.
 
 ## 🏗️ How it works
@@ -48,12 +48,12 @@ flowchart TD
 
 - **Time accounting.** The local timer starts only after Steam returns `EResult.OK`. On a normal stop or disconnect, elapsed time is added to `total_boost_seconds` and the session is marked complete.
 - **Interruptions.** When gameplay is interrupted, time accounting pauses while the Steam connection stays open. Game-exit detection requires a previously confirmed Steam playing state. Profile visibility and privacy settings are not used for this check. If the account is playing on another device after a reconnect, the card shows "⏸️ Game interrupted" and the bot tries to resume once Steam frees the account (behaviour depends on Steam).
-- **Reconnect.** When the Steam connection is lost, the bot reconnects automatically with exponential backoff from 2 s up to 60 s (plus jitter) until you press "⏹️ Stop". The first attempts use the refresh token, which is kept **only in memory**: it is never written to SQLite and is dropped when the program exits or the account's login/password is changed. Ordinary drops therefore need no Guard code. If Steam rejects the token, the bot signs in again with login and password. If the account has a `shared_secret` and Steam asks for the mobile code, the bot generates and enters it itself (on rejection it retries in the next 30-second window, up to 3 times; the local clock is aligned with Steam time). Email codes and in-app confirmations cannot be automated: the bot then sends an alert and waits. There is no 5-minute limit while reconnecting; it applies only to a manual first start.
+- **Reconnect.** When the Steam connection is lost, the bot reconnects automatically with exponential backoff from 2 s up to 60 s (plus jitter) until you press "⏹️ Stop". The first attempts use the refresh token, which is dropped when the account's login/password is changed and is kept in SQLite only encrypted, when `SECRET_KEY` is set. Ordinary drops therefore need no Guard code. If Steam rejects the token, the bot signs in again with login and password. If the account has a `shared_secret` and Steam asks for the mobile code, the bot generates and enters it itself (on rejection it retries in the next 30-second window, up to 3 times; the local clock is aligned with Steam time). Email codes and in-app confirmations cannot be automated: the bot then sends an alert and waits as long as needed. If the login request runs out, enter a fresh code at any time; without an answer the bot reminds you a day later.
 - **Signed in on another device.** If Steam closes the session for this reason, the bot comes back after a couple of minutes and waits while you play.
-- **When it does not reconnect.** The bot does not reconnect on Steam errors such as a wrong password or a banned account (error plus alert; start manually), or after a manual Stop. If Steam rate-limits logins (EResult 84/87), the bot waits at least 5 minutes.
+- **When the bot stops.** Only when it cannot go on without you: a wrong password, a banned account, a manual Stop, or a reached goal in the last game. Every other Steam refusal is retried after minutes to an hour.
 - **Accounting during outages.** The outage gap is not counted, and each reconnect creates a new session record.
-- **Autostart.** The bot remembers the accounts you started with "🚀 Start" and did not stop by hand ("⏹️ Stop"); after the bot restarts (including a PC reboot) they start by themselves. With `SECRET_KEY` set, the saved login token avoids the code; otherwise one is needed: with a `shared_secret` the bot enters it itself, without one it sends an alert ("a code is needed to sign in…") and waits without the 5-minute limit. If the account is playing on another device at that moment, it waits in "⏸️ Game interrupted" instead of failing. An account stopped by an error (a wrong password, for example) is not autostarted until you start it again. To turn autostart off for an account, press "⏹️ Stop" before closing the bot.
-- **Alerts.** The bot sends the owner a separate message (the open card stays in place): when an outage lasts longer than ~90 s (at most once per 30 minutes per account) and a "restored" message after it; when a manual code is needed; and when a session is stopped for a reason. The reason is also logged to the console. Manual stop and normal shutdown send no alerts. Delivery retries while Telegram is unavailable.
+- **Autostart.** The bot remembers the accounts you started with "🚀 Start" and did not stop by hand ("⏹️ Stop"); after the bot restarts (including a PC reboot) they start by themselves. With `SECRET_KEY` set, the saved login token avoids the code; otherwise one is needed: with a `shared_secret` the bot enters it itself, without one it sends an alert ("a code is needed to sign in…") and waits. If the account is playing on another device at that moment, it waits in "⏸️ Game interrupted" instead of failing. An account stopped by an error (a wrong password, for example) is not autostarted until you start it again. To turn autostart off for an account, press "⏹️ Stop" before closing the bot.
+- **Alerts.** The bot writes at once only when a code is needed, an account has stopped, or Steam has been unreachable for more than 6 hours (at most once a day). Cards, achievements, giveaways, badges and goals come in one silent summary, at most once a day. Pauses, drops and retries are shown on the account card and in the console.
 - **Custom game.** Stop the account, open **Settings → 🎮 Custom game**, enter one line of up to 64 characters, then start the account again. The name is sent first as a non-Steam game, followed by the configured App IDs in their original order. Each account stores its own name; **Remove custom game** restores the normal list. This reports a non-Steam application status; it does not launch an `.exe` or rename library games. Steam privacy settings still control visibility ([Steam's non-Steam games guide](https://help.steampowered.com/en/faqs/view/4B8B-9697-2338-40EC)).
 
 > [!WARNING]
@@ -62,6 +62,8 @@ flowchart TD
 ## 🃏 Cards and 🏆 achievements
 
 "Farm cards" runs the games that still have card drops: up to 3 hours together with your own games, then one at a time. Several running games give almost no cards, so the bot alternates: half an hour of cards, half an hour of hours in your games. "Achievements" unlocks them gradually, one every 20–60 minutes while the game runs, in one game or all owned games in turn, and carries on after a restart. Server-protected achievements cannot be unlocked. Both features break Steam rules: use at your own risk.
+
+**🤖 Autopilot** turns on card farming, the sticker and game giveaways with one button. Badges (the cards are spent) and achievements are switched on separately.
 
 **🎁 Bonuses** (off until you turn them on): the daily sticker of a seasonal sale, paid games that are free to keep, and badges from complete sets of ordinary cards (the cards are spent). Achievements have a speed setting and a list of games to leave out.
 
@@ -238,13 +240,13 @@ Recommendations:
 - Telegram deletes a pasted message or uploaded `.maFile` on a best-effort basis only, and Telegram's servers may already have seen it, so send the secret only in your private chat with the bot;
 - back up the database before deleting an account if its statistics matter.
 
-The password is sent to Steam RSA-encrypted; the Steam client then logs in with a refresh token. The refresh token is kept in memory only (never written to SQLite, dropped when the program exits) and is not displayed in messages. `shared_secret` is likewise never displayed or logged.
+The password is sent to Steam RSA-encrypted; the Steam client then logs in with a refresh token. The refresh token is written to SQLite only encrypted, when `SECRET_KEY` is set, and is not displayed in messages. `shared_secret` is likewise never displayed or logged.
 
 ## ⚠️ Limitations
 
 - Only the open card refreshes, at intervals of at least two seconds.
 - Game names are fetched from Steam and cached; IDs remain visible when names are unavailable. Long names are shortened to fit the message limit.
-- On a manual first start, approve the Steam Hour Booster request in Steam or submit a Guard/email code through the bot within 5 minutes. Automatic reconnect has no such limit.
+- On a manual first start, approve the Steam Hour Booster request in Steam or submit a Guard/email code through the bot.
 - Email codes and in-app confirmations cannot be automated: the bot sends an alert and waits.
 - Login availability depends on Steam; parental game restrictions still apply.
 
@@ -258,7 +260,7 @@ The password is sent to Steam RSA-encrypted; the Steam client then logs in with 
 | A session remains `connecting` | Network access, Steam availability, and console logs |
 | `steamguard-cli setup` waits for an SMS code that never arrives | That is Steam's and the carrier's side: SMS to Russian numbers is sometimes not delivered. Wait 15–30 minutes, do not press Enter repeatedly and keep the window open. If nothing arrives, remove the phone number from the account (Steam → Account details → Phone number; without access to the number use Steam Support's form) and run `setup` again: Steam then sends the code by email. Write down the R… revocation code before confirming |
 | The automatic Steam Guard code is rejected | Whether the `shared_secret`/`.maFile` belongs to that exact account, the computer's clock accuracy; wait for the next 30-second window |
-| The account keeps reconnecting | VPN or network instability; check the logs. An outage alert arrives after ~90 seconds |
+| The account keeps reconnecting | VPN or network instability; check the logs. An alert arrives after 6 hours |
 | Logged in on another device | Steam gave the session to another client; the bot does not reconnect by itself, start the account manually |
 | `TelegramNetworkError` / `ServerDisconnectedError` during screen refresh | This affects Telegram connectivity. Refresh retries with delays up to 60 seconds and logs recovery without restarting Steam sessions. Telegram rate limits use the server's `retry_after` |
 | Statistics grow after restart | The interrupted-session recovery limitation above |

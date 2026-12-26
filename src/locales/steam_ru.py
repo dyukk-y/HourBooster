@@ -8,7 +8,6 @@ MESSAGES = {
     # --- alerts sent to the owner
     "steam.alert.blocked": 'Вы запустили игру на другом устройстве.',
     "steam.alert.left_game": "Steam сообщил о выходе из игры.",
-    "steam.alert.boost_paused": '{reason} Накрутка на паузе, продолжу сама.',
     "steam.alert.playing_elsewhere": 'Вы играете на другом устройстве, накрутка на паузе. Продолжу сама, когда выйдете из игры.',
     "steam.alert.outage": "Нет связи со Steam уже {duration}. Продолжаю переподключаться автоматически (попытка {attempt}).",
     "steam.alert.restored": "Соединение со Steam восстановлено через {duration}.",
@@ -22,15 +21,8 @@ MESSAGES = {
     "steam.session.no_connection": "Нет связи со Steam: {reason} Повторяю попытки.",
     "steam.session.failed": "Не удалось завершить вход или Steam-сессию. Повторите запуск.",
     "steam.session.kicked": 'Steam закрыл сессию: аккаунт вошёл на другом устройстве. Вернусь сам через пару минут; если вы играете, подожду, пока выйдете.',
-    "steam.alert.resumed": 'Накрутка продолжается.',
     "steam.session.account_denied": "Steam не пускает этот аккаунт ({name}, код {code}).",
     "steam.session.token_rejected": "Steam отклонил вход по токену ({name}, код {code}).",
-    "steam.session.login_expired": "Время подтверждения входа истекло. Запустите аккаунт заново.",
-    "steam.session.login_keeps_expiring": "Запрос подтверждения входа в Steam постоянно истекает. Запустите аккаунт заново.",
-    "steam.session.too_many_logins": (
-        "Слишком частые повторные входы по паролю: Steam, похоже, не принимает токен. "
-        "Проверьте аккаунт и запустите его вручную."
-    ),
     "steam.session.auto_code_rejected": (
         "Автоматический код Steam Guard не принят. Проверьте shared_secret и время "
         "на компьютере; введите код вручную."
@@ -75,15 +67,13 @@ MESSAGES = {
     "steam.guard.otpauth_unreadable": "Не удалось прочитать secret из otpauth-ссылки.",
     'steam.alert.goal': 'Цель достигнута: {hours} ч в игре {app_id}. Убрал её из списка.',
     'steam.alert.goal_last': 'Цель достигнута: {hours} ч в игре {app_id}. Других игр нет, аккаунт остановлен.',
-    'steam.alert.cards_done': 'Все карточки выпали. Возвращаюсь к накрутке часов.',
-    'steam.alert.cards_failed': 'Не получилось прочитать список карточек. Попробую ещё раз через 5 минут.',
     'steam.alert.achievements_done': 'Достижения готовы. Игр: {done}/{total}, открыто: {unlocked}, защищено: {protected}, ошибок: {failed}.',
-    'steam.alert.achievements_failed': 'Открытие достижений остановлено из-за ошибок. Игр: {done}/{total}, открыто: {unlocked}, ошибок: {failed}.',
     'steam.alert.sticker': 'Забрал бесплатный стикер распродажи.',
     'steam.alert.free_games': 'Добавил в библиотеку бесплатно: {names}.',
     'steam.alert.badges': 'Сделал значков: {count}.',
-    'steam.alert.bonus_failed': 'Не получилось: {names}. Попробую ещё раз через час.',
-    'steam.bonus.sticker': 'стикер',
-    'steam.bonus.free_games': 'раздачи игр',
-    'steam.bonus.craft_badges': 'значки',
+    'steam.session.login_expired': 'Запрос на вход истёк. Введите свежий код, и я войду. Ничего запускать заново не нужно.',
+    'steam.session.login_keeps_expiring': 'Steam не дождался подтверждения входа.',
+    'steam.session.too_many_logins': 'Слишком частые входы по паролю, делаю перерыв до часа.',
+    'steam.alert.cards_done': 'Все карточки выпали. Если появятся новые, займусь ими сам.',
+    'steam.duration.hours': '{count} ч',
 }

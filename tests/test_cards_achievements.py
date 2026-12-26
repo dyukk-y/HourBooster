@@ -6,6 +6,7 @@ from unittest import mock
 import gevent
 import vdf
 
+from src.i18n import t
 from src.steam import achievements, jobs, library, steam_manager
 from src.steam.session import Session
 from src.steam.steam_manager import SessionStatus
@@ -111,7 +112,10 @@ class JobTests(ManagerCase):
             self.assertEqual((snapshot.cards_left, snapshot.cards_now), ((1, 1), True))
             drops[0] = {}
             self.wait_for(lambda: client.played == [730, 570], "usual games")
-        self.assertFalse(self.database.get_account(self.account.id).farm_cards)
+        self.assertTrue(self.database.get_account(self.account.id).farm_cards)  # new games may bring new cards
+        self.assertEqual(self.manager.get_snapshot(self.account.id).cards_state, "done")
+        self.assertEqual([event[2] for event in self.database.list_events()], [t("steam.alert.cards_done")])
+        self.assertEqual(self.drain_alerts(), [])
 
     def test_unlocks_one_at_a_time_while_the_game_runs(self):
         locked = {10: 0, 20: 2}
@@ -177,9 +181,60 @@ class JobTests(ManagerCase):
             self.assertEqual(asked, [])
             self.database.set_option(self.account.id, "craft_badges", True)
             self.manager.set_bonus(self.account.id, "free_games", True)
-            self.wait_for(lambda: self.manager.alerts.qsize() == 2, "two alerts")
+            self.wait_for(lambda: self.manager.get_snapshot(self.account.id).bonus_failed, "the check")
         self.assertEqual(asked, [(("free_games", "craft_badges"), (5,))])
-        self.assertIn("Some Game", self.drain_alerts()[0][2])
+        self.assertIn("Some Game", self.database.list_events()[0][2])
+        self.assertEqual(self.drain_alerts(), [])
+
+    def test_achievement_errors_are_retried_and_do_not_end_the_job(self):
+        asked, broken = [], [True, True]
+
+        def unlock(client, steam_id, app_id, limit):
+            asked.append(app_id)
+            if app_id == 10 or (app_id == 20 and broken and broken.pop()):
+                raise achievements.AchievementError("no answer")
+            return 0, 0, 0
+
+        with mock.patch.object(library, "owned_games", lambda *a: {10: 0, 20: 0, 30: 0}), \
+                mock.patch.object(achievements, "unlock", unlock), \
+                mock.patch.object(jobs, "RETRY_SECONDS", 0.0), mock.patch.object(jobs, "ACHIEVEMENT_BREAK", 0.0):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            self.manager.start_achievements(self.account.id)
+            self.wait_for(lambda: self.manager.get_snapshot(self.account.id).achievements is None, "job end")
+        self.assertEqual((asked.count(10), asked.count(20), asked.count(30)), (3, 3, 1))
+        self.assertEqual(self.drain_alerts(), [])
+
+    def test_two_bonus_checks_never_run_together(self):
+        running, most, checks = [], [], []
+
+        def bonuses(steam_id, token, wanted, owned):
+            running.append(1)
+            most.append(len(running))
+            time.sleep(0.1)
+            running.pop()
+            checks.append(wanted)
+            return {name: False for name in wanted}
+
+        with mock.patch.object(library, "access_token", lambda *a: "web"), \
+                mock.patch.object(library, "owned_games", lambda *a: {}), \
+                mock.patch.object(library, "bonuses", bonuses):
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            self.manager.set_bonus(self.account.id, "craft_badges", True)
+            self.wait_for(lambda: running, "first check")
+            self.manager.set_bonus(self.account.id, "sticker", True)
+            self.stop_and_wait()
+            self.account = self.database.get_account(self.account.id)
+            self.start()
+            self.wait_for(lambda: len(checks) == 2, "second check")
+        self.assertEqual((max(most), checks[1]), (1, ("sticker", "craft_badges")))
+
+    def test_autopilot_leaves_badges_and_achievements_alone(self):
+        self.manager.set_autopilot(self.account.id, True)
+        account = self.database.get_account(self.account.id)
+        self.assertEqual((account.farm_cards, account.sticker, account.free_games), (True, True, True))
+        self.assertEqual((account.craft_badges, account.achievement_job), (False, ""))
 
 
 class FakeWeb:

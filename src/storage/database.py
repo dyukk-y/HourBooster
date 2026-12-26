@@ -162,6 +162,12 @@ class Database:
                 steam_id INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                message TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -614,6 +620,32 @@ class Database:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [(key, self._seal(value, key) if key in SECRET_SETTINGS else value) for key, value in values.items()],
             )
+
+    def add_event(self, account_id: int, message: str) -> None:
+        """Remember news for the daily summary."""
+        with self._lock, self._connection:
+            self._connection.execute("INSERT INTO events(account_id, message) VALUES (?, ?)",
+                                     (int(account_id), str(message)))
+
+    def list_events(self) -> List[Tuple[int, str, str]]:
+        """(event ID, account title, message), oldest first."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT events.id, title, message FROM events JOIN accounts ON accounts.id = account_id "
+                "ORDER BY events.id LIMIT 50").fetchall()
+        return [(int(row[0]), str(row[1]), str(row[2])) for row in rows]
+
+    def delete_events(self, last_id: int) -> None:
+        with self._lock, self._connection:
+            self._connection.execute("DELETE FROM events WHERE id <= ?", (int(last_id),))
+
+    def total_boost_seconds(self) -> int:
+        """Of all accounts together, running sessions included."""
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT COALESCE(SUM(total_boost_seconds + CASE WHEN active_since IS NULL THEN 0 "
+                "ELSE MAX(0, ? - active_since) END), 0) FROM accounts", (self._now(),)).fetchone()
+        return int(row[0])
 
     def get_control_message(self, chat_id: int) -> Optional[int]:
         with self._lock:

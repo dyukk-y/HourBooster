@@ -8,7 +8,6 @@ MESSAGES = {
     # --- alerts sent to the owner
     "steam.alert.blocked": 'You started a game on another device.',
     "steam.alert.left_game": "Steam reported that the game was closed.",
-    "steam.alert.boost_paused": '{reason} Boosting is paused and will resume by itself.',
     "steam.alert.playing_elsewhere": 'You are playing on another device, so boosting is paused. It resumes by itself when you leave the game.',
     "steam.alert.outage": "Steam has been unreachable for {duration}. Still reconnecting automatically (attempt {attempt}).",
     "steam.alert.restored": "Steam connection restored after {duration}.",
@@ -22,15 +21,8 @@ MESSAGES = {
     "steam.session.no_connection": "Cannot reach Steam: {reason} Retrying.",
     "steam.session.failed": "Could not complete the sign-in or the Steam session. Please start it again.",
     "steam.session.kicked": 'Steam closed the session: the account signed in on another device. I will be back in a couple of minutes and wait if you are playing.',
-    "steam.alert.resumed": 'Boosting resumed.',
     "steam.session.account_denied": "Steam does not allow this account to sign in ({name}, code {code}).",
     "steam.session.token_rejected": "Steam rejected the token sign-in ({name}, code {code}).",
-    "steam.session.login_expired": "The sign-in confirmation timed out. Start the account again.",
-    "steam.session.login_keeps_expiring": "The Steam sign-in confirmation request keeps expiring. Start the account again.",
-    "steam.session.too_many_logins": (
-        "Too many repeated password sign-ins: Steam seems to reject the token. "
-        "Check the account and start it manually."
-    ),
     "steam.session.auto_code_rejected": (
         "The automatic Steam Guard code was not accepted. Check shared_secret and the "
         "computer's clock, then enter the code manually."
@@ -75,15 +67,13 @@ MESSAGES = {
     "steam.guard.otpauth_unreadable": "Could not read the secret from the otpauth link.",
     'steam.alert.goal': 'Goal reached: {hours} h in game {app_id}. Removed it from the list.',
     'steam.alert.goal_last': 'Goal reached: {hours} h in game {app_id}. No other games left, the account is stopped.',
-    'steam.alert.cards_done': 'All cards have dropped. Back to boosting hours.',
-    'steam.alert.cards_failed': 'Could not read the list of card drops. I will try again in 5 minutes.',
     'steam.alert.achievements_done': 'Achievements finished. Games: {done}/{total}, unlocked: {unlocked}, protected: {protected}, errors: {failed}.',
-    'steam.alert.achievements_failed': 'Unlocking stopped because of errors. Games: {done}/{total}, unlocked: {unlocked}, errors: {failed}.',
     'steam.alert.sticker': 'Took the free sale sticker.',
     'steam.alert.free_games': 'Added to the library for free: {names}.',
     'steam.alert.badges': 'Badges crafted: {count}.',
-    'steam.alert.bonus_failed': 'Did not work: {names}. I will try again in an hour.',
-    'steam.bonus.sticker': 'sticker',
-    'steam.bonus.free_games': 'game giveaways',
-    'steam.bonus.craft_badges': 'badges',
+    'steam.session.login_expired': 'The login request ran out. Enter a fresh code and I will sign in. Nothing needs to be started again.',
+    'steam.session.login_keeps_expiring': 'Steam did not get the login confirmation.',
+    'steam.session.too_many_logins': 'Too many password logins, taking a break for up to an hour.',
+    'steam.alert.cards_done': 'All cards have dropped. If new ones appear, I will farm them myself.',
+    'steam.duration.hours': '{count} h',
 }

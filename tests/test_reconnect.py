@@ -377,11 +377,55 @@ class GuardTests(ManagerCase):
         self.world.approved = True
         self.wait_status(SessionStatus.ACTIVE)
 
-    def test_interactive_start_times_out_without_a_code(self):
+    def test_a_code_typed_long_after_the_request_ran_out_still_works(self):
         self.world.guard_type = "mobile"
+        self.world.valid_codes = {"GOOD"}
         self.start()
-        self.wait_status(SessionStatus.ERROR)
-        self.assertEqual(self.manager.get_snapshot(self.account.id).error, t("steam.session.login_expired"))
+        self.wait_for(lambda: self.manager.get_snapshot(self.account.id).login_lapsed, "the request running out")
+        self.assertEqual(self.status(), SessionStatus.AWAITING_GUARD)
+        self.assertEqual(self.world.begin_calls, 1)
+        self.assertTrue(self.database.get_account(self.account.id).autostart)
+        self.manager.submit_guard_code("GOOD", self.account.id)
+        self.wait_status(SessionStatus.ACTIVE)
+        self.assertEqual(self.world.begin_calls, 2)
+
+    def test_a_new_login_can_be_requested_after_the_old_one_ran_out(self):
+        self.world.guard_type = "confirmation"
+        self.start()
+        self.wait_for(lambda: self.manager.get_snapshot(self.account.id).login_lapsed, "the request running out")
+        self.manager.renew_login(self.account.id)
+        self.wait_for(lambda: self.world.begin_calls == 2 and self.status() == SessionStatus.AWAITING_GUARD, "new one")
+        self.world.approved = True
+        self.wait_status(SessionStatus.ACTIVE)
+
+    def test_the_owner_is_reminded_when_a_login_stays_unanswered(self):
+        self.world.guard_type = "mobile"
+        with mock.patch.object(steam_manager, "LOGIN_RENEW_SECONDS", 0.1):
+            self.start()
+            self.wait_for(lambda: self.manager.alerts.qsize() == 1, "reminder")
+        self.assertIn(t("steam.hint.mobile"), self.drain_alerts()[0][2])
+
+    def test_refusals_in_the_background_are_retried(self):
+        self.start()
+        self.wait_status(SessionStatus.ACTIVE)
+        with mock.patch.object(steam_manager, "SLOW_RETRY", 0.05):
+            self.world.logon_results = [EResult.AccessDenied]
+            self.world.begin_errors = [AuthError("odd", 42)]
+            self.world.clients[0].drop()
+            self.wait_for(lambda: self.world.begin_calls == 3, "another login")
+            self.wait_status(SessionStatus.ACTIVE)
+
+    def test_too_many_password_logins_wait_instead_of_stopping(self):
+        self.start()
+        self.wait_status(SessionStatus.ACTIVE)
+        with mock.patch.object(steam_manager, "CREDENTIAL_AUTHS_PER_HOUR", 1):
+            self.world.logon_results = [EResult.AccessDenied]
+            self.world.clients[0].drop()
+            self.wait_for(lambda: self.world.begin_calls == 2, "second login")
+            self.wait_status(SessionStatus.RECONNECTING)
+            snapshot = self.manager.get_snapshot(self.account.id)
+            self.assertGreater(snapshot.retry_at - time.time(), 3000)
+        self.assertTrue(self.database.get_account(self.account.id).autostart)
 
     def test_password_rejection_is_fatal_and_not_retried(self):
         self.world.begin_errors = [AuthError("Steam не принял логин или пароль (код 5).", 5)]
@@ -425,12 +469,12 @@ class LoginRoundTests(ManagerCase):
         self.wait_status(SessionStatus.ACTIVE)
         self.assertEqual(self.world.begin_calls, 2)
 
-    def test_request_expiring_during_a_manual_start_without_a_secret_is_an_error(self):
-        self.world.poll_errors = [AuthError(t("steam.auth.request_expired"), 27)]
+    def test_a_request_expiring_before_a_code_was_needed_is_simply_repeated(self):
+        for code in (27, 9):
+            self.world.poll_errors.append(AuthError(t("steam.auth.request_expired"), code))
         self.start()
-        self.wait_status(SessionStatus.ERROR)
-        self.assertEqual(self.manager.get_snapshot(self.account.id).error, t("steam.session.login_expired"))
-        self.assertEqual(self.world.begin_calls, 1)
+        self.wait_status(SessionStatus.ACTIVE)
+        self.assertEqual(self.world.begin_calls, 3)
 
     def test_stopping_while_waiting_for_a_code_ends_the_login(self):
         self.world.guard_type = "mobile"
@@ -452,7 +496,7 @@ class KickAndPauseTests(ManagerCase):
             client.drop()
             self.wait_for(lambda: len(self.world.clients) == 2, "second client")
             self.wait_status(SessionStatus.ACTIVE)
-        self.assertEqual([alert[2] for alert in self.drain_alerts()], [t("steam.session.kicked")])
+        self.assertEqual(self.drain_alerts(), [])
 
     def test_boosting_resumes_after_the_owner_quits_the_game(self):
         with mock.patch.object(steam_manager, "RESUME_GAMES_INTERVAL", 0.3):

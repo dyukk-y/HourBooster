@@ -121,6 +121,18 @@ class GamePickerTests(ControllerCase):
                 await self.press(data.format(self.account.id))
                 start.assert_called_with(self.account.id, games)
 
+    async def test_autopilot_is_one_button(self):
+        await self.press("auto:{0}:0".format(self.account.id))
+        self.assertIn(i18n.t("bot.button.autopilot_on"), self.last_screen()[1])
+        await self.press("auto:{0}:0".format(self.account.id))
+        self.assertIn(i18n.t("bot.button.autopilot_off"), self.last_screen()[1])
+        self.assertFalse(self.database.get_account(self.account.id).farm_cards)
+
+    async def test_a_left_out_game_is_explained(self):
+        self.database.set_option(self.account.id, "achievement_skip", [730])
+        await self.press("achone:{0}:730:0".format(self.account.id))
+        self.assertIn(i18n.t("bot.ach.skipped"), self.last_screen()[0])
+
     async def test_bonuses_are_off_until_switched_on(self):
         account = self.account.id
         await self.press("bonuses:{0}:0".format(account))

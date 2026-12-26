@@ -154,7 +154,7 @@ class RenderTests(LanguageCase):
             out += keyboard_texts(ui.edit_keyboard(1, 0, True, bool(secret)))
             out += [ui.code_text(account.title, "AB3DE", 12), ui.code_text(account.title, None)]
             out += keyboard_texts(ui.code_keyboard(1, 0)) + keyboard_texts(ui.code_keyboard(1, 0, expired=True))
-            out.append(ui.dashboard_text([(account, self.stats(), s) for s in self.snapshots()], 3))
+            out.append(ui.dashboard_text([(account, self.stats(), s) for s in self.snapshots()], 3, 1, 3600))
         out += keyboard_texts(ui.dashboard_keyboard([self.account()], 0, 9))
         out += keyboard_texts(ui.import_keyboard()) + keyboard_texts(ui.form_keyboard()) + keyboard_texts(ui.delete_keyboard(1, 0))
         out += [ui.format_duration(100000), ui.format_outage(75), ui.format_outage(4000)]

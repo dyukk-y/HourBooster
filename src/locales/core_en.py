@@ -35,4 +35,5 @@ MESSAGES = {
     'core.storage.key.wrong': 'SECRET_KEY does not match this database.',
     'core.main.not_encrypted': 'SECRET_KEY is not set: passwords are stored unencrypted and login tokens are not kept.',
     'core.main.commands_failed': 'Could not update the command menu: {error}. The bot keeps running.',
+    'core.main.telegram_waiting': 'Telegram is unreachable ({error}). Retrying in {delay} s, boosting goes on.',
 }

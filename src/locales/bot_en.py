@@ -160,4 +160,12 @@ MESSAGES = {
     'bot.bonus.sticker': 'Sale sticker',
     'bot.bonus.free_games': 'Free game giveaways',
     'bot.bonus.craft_badges': 'Craft badges from cards',
+    'bot.button.autopilot_on': '🤖 Autopilot is on',
+    'bot.button.autopilot_off': '🤖 Turn on autopilot',
+    'bot.button.renew_login': '🔄 Ask for a new login',
+    'bot.digest.title': '📋 Summary',
+    'bot.cards.done': '🃏 Cards: all dropped, looking for new ones every 6 hours',
+    'bot.cards.failing': '🃏 Steam did not give the card list, trying every 5 minutes',
+    'bot.bonus.failed': 'Did not work last time: {names}. I will try again within an hour.',
+    'bot.ach.skipped': 'This game is on the list of games left out. Remove it from there to unlock achievements.',
 }

@@ -19,7 +19,7 @@ from ..steam.auth import MAX_GAMES
 from ..steam.guard import (
     GuardSecretError, code_seconds_left, generate_code, parse_mafile, resolve_shared_secret, steam_clock,
 )
-from ..steam.steam_manager import BONUSES, LIVE_STATUSES, SessionStatus, SteamSessionManager
+from ..steam.steam_manager import AUTOPILOT_BONUSES, BONUSES, LIVE_STATUSES, SessionStatus, SteamSessionManager
 from ..steam.game_names import GameNames
 from .commands import set_bot_commands
 from .single_message import SingleMessageUI
@@ -200,6 +200,8 @@ class BoosterController:
             "goal": self.ask_goal,
             "online": self.toggle_online,
             "farm": self.toggle_farm,
+            "auto": self.toggle_autopilot,
+            "renew": self.renew_login,
             "ach": self._achievements_screen,
             "achall": self._achievements_screen,
             "achgo": self._achievements_screen,
@@ -294,7 +296,7 @@ class BoosterController:
 
         await self.ui.show_for_chat(
             chat_id,
-            dashboard_text(rows, total),
+            dashboard_text(rows, total, self.sessions.active_count(), self.database.total_boost_seconds()),
             dashboard_keyboard(accounts, page, total),
         )
         if start_refresh and has_live:
@@ -329,7 +331,7 @@ class BoosterController:
             chat_id,
             account_text(account, stats, snapshot, detailed=detailed, game_names=names, hours=hours),
             account_keyboard(account.id, snapshot, page, bool(account.shared_secret), account.online, goals,
-                             account.farm_cards),
+                             account.farm_cards, self._autopilot(account)),
         )
         if start_refresh and snapshot.status in LIVE_STATUSES:
             self.ui.start_live_refresh(
@@ -514,6 +516,20 @@ class BoosterController:
             self.sessions.update_live(self.database.get_account(account.id))
         await self.render_account(chat_id, call.account_id, call.page, True)
 
+    @staticmethod
+    def _autopilot(account: Account) -> bool:
+        return account.farm_cards and all(getattr(account, name) for name in AUTOPILOT_BONUSES)
+
+    async def toggle_autopilot(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        account = self.database.get_account(call.account_id)
+        if account is not None:
+            self.sessions.set_autopilot(account.id, not self._autopilot(account))
+        await self.render_account(chat_id, call.account_id, call.page, True)
+
+    async def renew_login(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        self.sessions.renew_login(call.account_id)
+        await self.render_account(chat_id, call.account_id, call.page, True)
+
     async def toggle_farm(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
         account = self.database.get_account(call.account_id)
         if account is not None:
@@ -530,7 +546,9 @@ class BoosterController:
                                       or (call.action == "achone" and call.arg.isdigit())):
             app_ids = {"achone": [int(call.arg)] if call.arg else None,
                        "achlist": list(account.games)}.get(call.action)
-            if not self.sessions.start_achievements(call.account_id, app_ids):
+            if app_ids and set(app_ids) <= set(account.achievement_skip):
+                note = t("bot.ach.skipped")
+            elif not self.sessions.start_achievements(call.account_id, app_ids):
                 note = t("bot.ach.busy")
         elif call.action == "achstop":
             self.sessions.stop_achievements(call.account_id)
@@ -618,7 +636,8 @@ class BoosterController:
         if call.action == "bonus" and call.arg in BONUSES:
             self.sessions.set_bonus(account.id, call.arg, not getattr(account, call.arg))
             account = self.database.get_account(account.id)
-        await self.ui.show_for_chat(chat_id, bonuses_text(account), bonuses_keyboard(account, call.page))
+        await self.ui.show_for_chat(chat_id, bonuses_text(account, self.sessions.get_snapshot(account.id).bonus_failed),
+                                    bonuses_keyboard(account, call.page))
 
     async def ask_goal(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
         account = self.database.get_account(call.account_id)

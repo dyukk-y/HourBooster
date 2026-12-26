@@ -28,9 +28,11 @@ RECONNECT_FIRST_DELAY = 2.0      # pause before the first retry after a dropped 
 RECONNECT_MAX_DELAY = 60.0
 STABLE_AFTER = 30.0              # a connection shorter than this counts as flapping, not as recovery
 LOGON_SPACING = 1.5              # minimum gap between logons of all accounts (VPN comes back -> no storm)
-OUTAGE_ALERT_AFTER = 90.0        # tell the owner only about outages longer than this
-OUTAGE_ALERT_COOLDOWN = 1800.0
-AUTH_TIMEOUT = 300.0             # user-started login: how long to wait for a Guard code
+OUTAGE_ALERT_AFTER = 6 * 3600.0  # tell the owner only about outages longer than this
+OUTAGE_ALERT_COOLDOWN = 24 * 3600.0
+AUTH_TIMEOUT = 300.0             # user-started login: how long one login request waits for a Guard code
+LOGIN_RENEW_SECONDS = 24 * 3600.0  # nobody answered: ask Steam (and the owner) again this often
+SLOW_RETRY = 1800.0              # after a refusal that may pass by itself
 AUTO_GUARD_ATTEMPTS = 3
 CREDENTIAL_AUTHS_PER_HOUR = 4
 TOKEN_MIN_LIFETIME = 600
@@ -46,7 +48,10 @@ TRANSIENT_RESULTS = frozenset({
     EResult.AccountLoginDeniedThrottle,
 })
 BONUSES = ("sticker", "free_games", "craft_badges")
-UNEXPECTED_RETRIES = 5  # unexplained errors in a row before the account is stopped
+AUTOPILOT_BONUSES = ("sticker", "free_games")
+UNEXPECTED_RETRIES = 5  # unexplained errors in a row before the retries become rare
+BAD_CREDENTIALS = 5
+REQUEST_GONE = (9, 27)  # Steam no longer knows the login request, or it expired
 THROTTLED_RESULTS = frozenset({EResult.RateLimitExceeded, EResult.AccountLoginDeniedThrottle})
 FATAL_RESULTS = frozenset({
     EResult.Banned, EResult.AccountNotFound, EResult.AccountDisabled, EResult.AccountLockedDown,
@@ -60,6 +65,8 @@ KICKED_RESULTS = frozenset({EResult.LoggedInElsewhere, EResult.LogonSessionRepla
 
 def _duration_text(seconds: float) -> str:
     seconds = max(0, int(seconds))
+    if seconds >= 7200:
+        return t("steam.duration.hours", count=seconds // 3600)
     if seconds >= 120:
         return t("steam.duration.minutes", count=seconds // 60)
     return t("steam.duration.seconds", count=seconds)
@@ -95,7 +102,7 @@ class _LoginRound:
             while True:
                 self._manager._check_cancel(session)
                 if self._deadline is not None and time.monotonic() >= self._deadline:
-                    raise AuthError(Text("steam.session.login_expired"))
+                    raise AuthExpired(None)
                 if self._submit_queued_code() or self._queue_retry_code_when_due():
                     continue
                 token = self._poll()
@@ -150,7 +157,7 @@ class _LoginRound:
             session.codes.put((code, is_auto))
             session.cancelled.wait(self._auth.interval)
             return
-        if error.code == 27:
+        if error.code in REQUEST_GONE:
             raise AuthExpired(None if is_auto else code) from None
         if not error.code:
             # Steam wants an in-app confirmation, not a typed code.
@@ -179,7 +186,7 @@ class _LoginRound:
         try:
             token = self._auth.poll()
         except AuthError as error:
-            if error.code == 27:
+            if error.code in REQUEST_GONE:
                 raise AuthExpired(None) from None
             if not error.transient:
                 raise
@@ -212,13 +219,20 @@ class SteamSessionManager:
     def __init__(self, database: Database) -> None:
         self._database = database
         self._sessions: Dict[int, Session] = {}
+        self._bonuses: Dict[int, Bonuses] = {}
         self._tokens: Dict[int, StoredToken] = {}  # saved to disk only when encrypted
         self._lock = threading.RLock()
         self._logon_lock = threading.Lock()
         self._next_logon_at = 0.0
         self.alerts: queue.Queue = queue.Queue()
 
+    def _report(self, session: Session, message: str) -> None:
+        """Good news: kept for the daily summary."""
+        self._database.add_event(session.account.id, message)
+        logger.info(t("steam.log.account_alert", account=session.account.id, message=message))
+
     def _notify(self, session: Session, message: object, kind: str = "warning") -> None:
+        """Tell the owner at once: only for what needs them or lasts for hours."""
         message = str(message)
         if not session.cancelled.is_set():
             self.alerts.put((session.account.id, session.account.title, message, kind))
@@ -244,7 +258,7 @@ class SteamSessionManager:
                 if not blocked:  # give the owner a moment before taking the game slot again
                     session.last_resume_at = time.monotonic()
                 session.error = Text("steam.alert.blocked" if blocked else "steam.alert.left_game")
-                self._notify(session, t("steam.alert.boost_paused", reason=session.error))
+                logger.info(t("steam.log.account_alert", account=session.account.id, message=session.error))
             elif not blocked and app_id:
                 session.game_confirmed = True
                 if session.status == SessionStatus.PAUSED:
@@ -267,7 +281,7 @@ class SteamSessionManager:
         session.status = SessionStatus.ACTIVE
         session.error = ""
         session.game_confirmed = False
-        self._notify(session, t("steam.alert.resumed"), "ok")
+        logger.info(t("steam.log.session_active", account=session.account.id))
 
     @staticmethod
     def _games_now(session: Session) -> tuple:
@@ -319,7 +333,7 @@ class SteamSessionManager:
             left = [game for game in session.account.games if game != app_id]
             if left:
                 session.account = self._database.update_account(account.id, "games", left)
-                self._notify(session, t("steam.alert.goal", app_id=app_id, hours="{0:g}".format(hours)), "ok")
+                self._report(session, t("steam.alert.goal", app_id=app_id, hours="{0:g}".format(hours)))
             else:  # nothing left to boost
                 self._notify(session, t("steam.alert.goal_last", app_id=app_id, hours="{0:g}".format(hours)), "ok")
                 self.stop(account.id)
@@ -363,7 +377,8 @@ class SteamSessionManager:
 
             # Starting by hand is the owner's wish to keep it running, also after a restart of the bot.
             self._database.set_autostart(account.id, True)
-            session = Session(account=account, status=SessionStatus.CONNECTING, background=background)
+            session = Session(account=account, status=SessionStatus.CONNECTING, background=background,
+                              bonuses=self._bonuses.setdefault(account.id, Bonuses()))
             if account.achievement_job:  # carry on after a stop or a restart of the bot
                 session.job = AchievementJob(None if account.achievement_job == "all" else
                                              [int(app_id) for app_id in account.achievement_job.split(",")])
@@ -502,13 +517,11 @@ class SteamSessionManager:
             delay = RECONNECT_FIRST_DELAY if strikes == 0 else self._backoff(strikes)
 
     def _unexpected(self, session: Session, error: Exception, errors: int, strikes: int) -> float:
-        """The delay before the next try; gives the error up after too many in a row."""
-        if errors > UNEXPECTED_RETRIES:
-            raise error
+        """The delay before the next try; long after too many errors in a row."""
         # Only the type: messages may carry HTTP payloads or credentials.
         logger.error(t("steam.log.session_error", account=session.account.id, error=type(error).__name__))
         self._attempt_failed(session, type(error).__name__)
-        return self._backoff(strikes)
+        return SLOW_RETRY if errors > UNEXPECTED_RETRIES else self._backoff(strikes)
 
     @staticmethod
     def _backoff(strikes: int) -> float:
@@ -562,11 +575,7 @@ class SteamSessionManager:
         if session.account.farm_cards and session.status == SessionStatus.ACTIVE:
             outcome = session.farm.step(client, token.steam_id, token.token)
             if outcome == "done":
-                self._database.set_farm_cards(session.account.id, False)
-                session.account = self._database.get_account(session.account.id)
-                self._notify(session, t("steam.alert.cards_done"), "ok")
-            elif outcome == "failed":
-                self._notify(session, t("steam.alert.cards_failed"))
+                self._report(session, t("steam.alert.cards_done"))
         self._run_bonuses(session, client, token)
         if session.job is not None and session.status == SessionStatus.PAUSED:
             session.job.idle()
@@ -577,9 +586,8 @@ class SteamSessionManager:
                 done, total, unlocked, protected, failed = session.job.progress()
                 session.job = None
                 self._database.set_achievement_job(session.account.id, "")
-                self._notify(session, t("steam.alert.achievements_" + outcome, done=done, total=total,
-                                        unlocked=unlocked, protected=protected, failed=failed),
-                             "ok" if outcome == "done" else "warning")
+                self._report(session, t("steam.alert.achievements_done", done=done, total=total,
+                                        unlocked=unlocked, protected=protected, failed=failed))
 
     def _run_bonuses(self, session: Session, client: TokenSteamClient, token: StoredToken) -> None:
         # Only while boosting: adding a package can freeze a game the owner is playing.
@@ -590,16 +598,11 @@ class SteamSessionManager:
         if results is None:
             return
         if results.get("sticker"):
-            self._notify(session, t("steam.alert.sticker"), "ok")
+            self._report(session, t("steam.alert.sticker"))
         if results.get("free_games"):
-            self._notify(session, t("steam.alert.free_games", names=", ".join(results["free_games"])), "ok")
+            self._report(session, t("steam.alert.free_games", names=", ".join(results["free_games"])))
         if results.get("craft_badges"):
-            self._notify(session, t("steam.alert.badges", count=results["craft_badges"]), "ok")
-        failed = frozenset(name for name, result in results.items() if result is None)
-        if failed - session.bonus_failed:
-            self._notify(session, t("steam.alert.bonus_failed", names=", ".join(
-                t("steam.bonus." + name) for name in BONUSES if name in failed)))
-        session.bonus_failed = failed
+            self._report(session, t("steam.alert.badges", count=results["craft_badges"]))
 
     def set_bonus(self, account_id: int, name: str, enabled: bool) -> None:
         with self._lock:
@@ -607,7 +610,17 @@ class SteamSessionManager:
             session = self._sessions.get(int(account_id))
             if session is not None and account is not None and session.status in LIVE_STATUSES:
                 session.account = account
-                session.bonuses = Bonuses()  # check right away
+                session.bonuses.check_now()
+
+    def set_autopilot(self, account_id: int, enabled: bool) -> None:
+        """Everything that is safe to run unattended; badges (cards are spent) and achievements stay separate."""
+        for name in AUTOPILOT_BONUSES:
+            self.set_bonus(account_id, name, enabled)
+        self.set_farm_cards(account_id, enabled)
+
+    def active_count(self) -> int:
+        with self._lock:
+            return sum(session.status == SessionStatus.ACTIVE for session in self._sessions.values())
 
     def start_achievements(self, account_id: int, app_ids: Optional[list] = None) -> bool:
         """Unlock in ``app_ids`` or in every owned game; needs a connected account with no job running."""
@@ -680,10 +693,7 @@ class SteamSessionManager:
             session.reconnect_attempt = 0
             session.retry_at = time.time() + KICKED_DELAY
             session.error = Text("steam.session.kicked")
-            if (session.last_kick_alert is None
-                    or time.monotonic() - session.last_kick_alert >= OUTAGE_ALERT_COOLDOWN):
-                session.last_kick_alert = time.monotonic()
-                self._notify(session, session.error)
+            logger.info(t("steam.log.account_alert", account=session.account.id, message=session.error))
 
     def _attempt_failed(self, session: Session, reason: object) -> None:
         with self._lock:
@@ -732,6 +742,8 @@ class SteamSessionManager:
                 except AuthError as error:
                     if error.transient:
                         raise Retry(message_of(error), error.retry_after) from None
+                    if error.code and error.code != BAD_CREDENTIALS and not session.interactive:
+                        raise Retry(message_of(error), SLOW_RETRY) from None
                     raise
                 fresh = True
             client, result = self._logon(session, stored)
@@ -747,7 +759,8 @@ class SteamSessionManager:
             self.forget_account(account.id)
             stored = None
             if fresh:
-                raise AuthError(Text("steam.session.token_rejected", name=result.name, code=int(result)))
+                reason = Text("steam.session.token_rejected", name=result.name, code=int(result))
+                raise AuthError(reason) if session.interactive else Retry(reason, SLOW_RETRY)
             logger.info(t("steam.log.token_expired", account=account.id))
         try:
             self._activate(session, client)
@@ -814,7 +827,7 @@ class SteamSessionManager:
                 session.ever_active = True
                 session.status = SessionStatus.PAUSED
                 session.error = Text("steam.alert.playing_elsewhere")
-                self._notify(session, session.error)
+                logger.info(t("steam.log.account_alert", account=session.account.id, message=session.error))
                 return
             session.games_since = time.monotonic()
             session.counted_at = None
@@ -836,28 +849,59 @@ class SteamSessionManager:
     def _authenticate(self, session: Session) -> StoredToken:
         """Sign in with the password (and an automatic or manual Guard code); keeps the refresh token in memory."""
         account = session.account
-        interactive = session.interactive
         carried: Optional[str] = None
-        for _ in range(4):
+        attempts = 0
+        while attempts < 4:
+            attempts += 1
             try:
-                token, steam_id = _LoginRound(self, session, interactive, carried).run()
+                token, steam_id = _LoginRound(self, session, session.interactive, carried).run()
             except AuthExpired as expired:
-                if interactive and expired.carried_code is None and not account.shared_secret:
-                    raise AuthError(Text("steam.session.login_expired")) from None
                 carried = expired.carried_code
+                if carried is None and session.status in AWAITING:
+                    carried = self._wait_for_owner(session)
+                    attempts = 0
+                elif carried is None and not session.codes.empty():
+                    carried = session.codes.get_nowait()[0]  # typed at the very moment the request ran out
                 continue
             stored = StoredToken(fingerprint(account), token, steam_id)
             with self._lock:
                 self._tokens[account.id] = stored
                 self._database.save_token(account.id, stored.fingerprint, stored.token, stored.steam_id)
             return stored
-        raise AuthError(Text("steam.session.login_keeps_expiring"))
+        raise Retry(Text("steam.session.login_keeps_expiring"), SLOW_RETRY)
+
+    def _wait_for_owner(self, session: Session) -> Optional[str]:
+        """The login request ran out unanswered: a code typed at any later time starts a new one."""
+        deadline = time.monotonic() + LOGIN_RENEW_SECONDS
+        with self._lock:
+            session.login_lapsed = True
+            session.error = Text("steam.session.login_expired")
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    return session.codes.get(timeout=0.2)[0] or None
+                except queue.Empty:
+                    self._check_cancel(session)
+            session.pending_alerted = False  # a new request: remind the owner, who is surely not watching now
+            session.background = True
+            return None
+        finally:
+            session.login_lapsed = False
+
+    def renew_login(self, account_id: int) -> None:
+        """Ask Steam for a new login request in place of the one that ran out."""
+        with self._lock:
+            session = self._sessions.get(int(account_id))
+            if session is not None and session.login_lapsed:
+                session.codes.put(("", False))
+                session.status = SessionStatus.CONNECTING
+                session.error = ""
 
     def _spend_credential_auth(self, session: Session) -> None:
         now = time.monotonic()
         session.credential_auths = [moment for moment in session.credential_auths if now - moment < 3600]
         if len(session.credential_auths) >= CREDENTIAL_AUTHS_PER_HOUR:
-            raise AuthError(Text("steam.session.too_many_logins"))
+            raise Retry(Text("steam.session.too_many_logins"), 3600 - (now - session.credential_auths[0]))
         session.credential_auths.append(now)
 
     def _await_code(self, session: Session, guard_type: str, message: object = "",

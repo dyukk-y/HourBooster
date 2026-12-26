@@ -7,7 +7,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramAPIError, TelegramNotFound, TelegramUnauthorizedError
+from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramNotFound, TelegramServerError, TelegramUnauthorizedError
 
 from src.bot.access_middleware import AccessMiddleware
 from src.bot.commands import set_bot_commands
@@ -24,6 +24,19 @@ def configure_logging() -> None:
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
+
+
+async def wait_for_telegram(bot: Bot, delay: float = 5.0) -> None:
+    """Polling gives up when Telegram cannot be reached at the start; accounts keep boosting meanwhile."""
+    logger = logging.getLogger(__name__)
+    while True:
+        try:
+            await bot.me()
+            return
+        except (TelegramNetworkError, TelegramServerError) as error:
+            logger.warning(t("core.main.telegram_waiting", error=type(error).__name__, delay=int(delay)))
+            await asyncio.sleep(delay)
+            delay = min(60.0, delay * 2)
 
 
 async def main(database_path: Path, setup: bool = False) -> None:
@@ -70,8 +83,10 @@ async def main(database_path: Path, setup: bool = False) -> None:
         except TelegramAPIError as error:
             logger.warning(t("core.main.commands_failed", error=type(error).__name__))
         logger.info(t("core.main.started"))
-        notifications = asyncio.create_task(send_session_alerts(bot, app_config.allowed_user_id, sessions.alerts))
+        notifications = asyncio.create_task(send_session_alerts(bot, app_config.allowed_user_id, sessions.alerts,
+                                                                database))
         sessions.autostart()
+        await wait_for_telegram(bot)
         await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types())
     finally:
         try:

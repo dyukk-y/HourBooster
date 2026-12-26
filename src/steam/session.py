@@ -50,6 +50,9 @@ class SessionSnapshot:
     cards_left: tuple = (0, 0)  # (cards, games) while farming
     cards_now: bool = False  # a card game is running alone at the moment
     achievements: Optional[tuple] = None  # (done, total, unlocked, protected, failed) while unlocking
+    cards_state: str = ""  # "failing", "done" or "" (not read yet)
+    bonus_failed: tuple = ()
+    login_lapsed: bool = False  # the login request ran out; a new one waits for the owner
 
 
 @dataclass
@@ -69,7 +72,6 @@ class Session:
     playing_blocked: bool = False
     logoff_result: Optional[int] = None
     last_resume_at: float = 0.0
-    last_kick_alert: Optional[float] = None
     sent_games: tuple = ()  # (App IDs, custom name) last reported to Steam
     games_since: float = 0.0  # start of the priority rotation
     counted_at: Optional[float] = None  # per-game time is booked up to here; None while not boosting
@@ -83,12 +85,12 @@ class Session:
     outage_alerted: bool = False
     last_outage_alert: Optional[float] = None
     pending_alerted: bool = False
+    login_lapsed: bool = False
     credential_auths: List[float] = field(default_factory=list)
     codes: queue.Queue = field(default_factory=queue.Queue)  # (code, is_auto)
     farm: CardFarm = field(default_factory=CardFarm)
     job: Optional[AchievementJob] = None
     bonuses: Bonuses = field(default_factory=Bonuses)
-    bonus_failed: frozenset = frozenset()  # chores that failed last time: the owner hears it once
 
     @property
     def interactive(self) -> bool:
@@ -106,6 +108,9 @@ class Session:
             cards_now=bool(self.account.farm_cards and self.farm.solo()
                            and self.sent_games and self.sent_games[0] == (self.farm.solo(),)),
             achievements=self.job.progress() if self.job else None,
+            cards_state="failing" if self.farm.failing else "done" if self.farm.drops == {} else "",
+            bonus_failed=self.bonuses.failed,
+            login_lapsed=self.login_lapsed,
             reconnect_attempt=self.reconnect_attempt,
             down_since=self.down_since,
             retry_at=self.retry_at,

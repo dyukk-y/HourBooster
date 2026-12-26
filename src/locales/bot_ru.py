@@ -160,4 +160,12 @@ MESSAGES = {
     'bot.bonus.sticker': 'Стикер распродажи',
     'bot.bonus.free_games': 'Бесплатные раздачи игр',
     'bot.bonus.craft_badges': 'Делать значки из карточек',
+    'bot.button.autopilot_on': '🤖 Автопилот включён',
+    'bot.button.autopilot_off': '🤖 Включить автопилот',
+    'bot.button.renew_login': '🔄 Запросить вход заново',
+    'bot.digest.title': '📋 Итоги',
+    'bot.cards.done': '🃏 Карточки: всё выпало, раз в 6 часов ищу новые',
+    'bot.cards.failing': '🃏 Steam не отдал список карточек, повторяю каждые 5 минут',
+    'bot.bonus.failed': 'В прошлый раз не получилось: {names}. Повторю сам в течение часа.',
+    'bot.ach.skipped': 'Эта игра в списке исключений. Уберите её оттуда, чтобы открыть достижения.',
 }
