@@ -11,6 +11,8 @@ from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 
 import requests
 
+from .auth import refresh_token_expiry
+
 logger = logging.getLogger(__name__)
 
 COMMUNITY = "https://steamcommunity.com/"
@@ -21,6 +23,8 @@ MAX_CRAFTS = 20
 WEB_PAUSE = 1.0
 MAX_BADGE_PAGES = 50
 TIMEOUT = 20
+TOKEN_MARGIN = 1800  # a web token this close to its end is replaced
+_web_tokens: Dict[int, Tuple[str, str]] = {}  # Steam ID -> (refresh token, web token); memory only
 _ROW = re.compile(r'class="badge_row[ "]')
 _GAME = re.compile(r"/gamecards/(\d+)")
 _DROPS = re.compile(r"(\d+)\s+card drops?\s+remaining")
@@ -38,12 +42,21 @@ def _ask(client, method: str, params: dict):
 
 
 def access_token(client, steam_id: int, refresh_token: str) -> str:
-    """A web access token. Runs in the client's own gevent thread."""
+    """A web access token, reused while it is valid. Runs in the client's own gevent thread."""
+    refresh, token = _web_tokens.get(steam_id, ("", ""))
+    if refresh == refresh_token and (refresh_token_expiry(token) or 0) - time.time() > TOKEN_MARGIN:
+        return token
     token = _ask(client, "Authentication.GenerateAccessTokenForApp#1",
                  {"refresh_token": refresh_token, "steamid": steam_id}).access_token
     if not token:
         raise LibraryError("no access token")
+    _web_tokens[steam_id] = (refresh_token, token)
     return token
+
+
+def forget_access(steam_id: int) -> None:
+    """The site did not accept the web token, or something else failed: take a new one next time."""
+    _web_tokens.pop(steam_id, None)
 
 
 def owned_games(client, steam_id: int, unplayed_free: bool = False) -> Dict[int, int]:

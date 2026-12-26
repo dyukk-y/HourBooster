@@ -51,6 +51,7 @@ BONUSES = ("sticker", "free_games", "craft_badges")
 AUTOPILOT_BONUSES = ("sticker", "free_games")
 UNEXPECTED_RETRIES = 5  # unexplained errors in a row before the retries become rare
 BAD_CREDENTIALS = 5
+JOBS_BREAK = 300.0  # after an unexpected error in cards, bonuses or achievements
 REQUEST_GONE = (9, 27)  # Steam no longer knows the login request, or it expired
 THROTTLED_RESULTS = frozenset({EResult.RateLimitExceeded, EResult.AccountLoginDeniedThrottle})
 FATAL_RESULTS = frozenset({
@@ -562,7 +563,12 @@ class SteamSessionManager:
                         self._send_games(session, client)
                 if session.account.online != session.sent_online:
                     self._send_status(session, client)
-                self._run_jobs(session, client)
+                if time.monotonic() >= session.jobs_after:
+                    try:
+                        self._run_jobs(session, client)
+                    except Exception as error:  # extras must never interrupt the boosting itself
+                        logger.exception("Extra jobs failed: %s", type(error).__name__)
+                        session.jobs_after = time.monotonic() + JOBS_BREAK
             client.sleep(0.2)
         if not session.cancelled.is_set():
             # A trailing ClientLoggedOff is parsed in its own greenlet; let it land.

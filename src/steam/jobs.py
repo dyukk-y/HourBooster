@@ -84,7 +84,7 @@ class CardFarm:
             result, error = self._call.task.value
             self._call = None
             if error is not None:
-                self._failed(error)
+                self._failed(steam_id, error)
                 return None
             token, self._played = result
             self._future = web.submit(library.card_drops, steam_id, token)
@@ -94,8 +94,8 @@ class CardFarm:
         future, self._future = self._future, None
         try:
             drops = future.result()
-        except library.LibraryError as error:
-            self._failed(error)
+        except Exception as error:
+            self._failed(steam_id, error)
             return None
         had = bool(self.drops)
         self.drops = {app: (left, self._played.get(app, 0)) for app, left in drops.items()}
@@ -104,7 +104,8 @@ class CardFarm:
         self.next_check = now + (CARD_CHECK_SECONDS if self.drops else BONUS_SECONDS)
         return "done" if had and not self.drops else None
 
-    def _failed(self, error: Exception) -> None:
+    def _failed(self, steam_id: int, error: Exception) -> None:
+        library.forget_access(steam_id)
         logger.warning("Could not read card drops: %s",
                        error if isinstance(error, library.LibraryError) else type(error).__name__)
         self.next_check = time.monotonic() + RETRY_SECONDS
@@ -243,7 +244,11 @@ class Bonuses:
             if not self._future.done():
                 return None
             future, self._future = self._future, None
-            results = future.result()
+            try:
+                results = future.result()
+            except Exception as error:
+                logger.warning("Bonuses failed: %s", type(error).__name__)
+                results = {name: None for name in wanted}
         else:
             if self._call is None or self._call.client is not client:
                 self._call = _Call(client, _bonus_access, steam_id, refresh_token) if now >= self._next else None
@@ -257,6 +262,8 @@ class Bonuses:
             logger.warning("Bonuses: no web access: %s", type(error).__name__)
             results = {name: None for name in wanted}
         self.failed = tuple(name for name, result in results.items() if result is None)
+        if self.failed:
+            library.forget_access(steam_id)
         self._next = 0.0 if self._again else now + (RETRY_SECONDS * 12 if self.failed else BONUS_SECONDS)
         self._again = False
         return results

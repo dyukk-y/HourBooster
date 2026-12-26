@@ -86,6 +86,7 @@ class Session:
     last_outage_alert: Optional[float] = None
     pending_alerted: bool = False
     login_lapsed: bool = False
+    jobs_after: float = 0.0
     credential_auths: List[float] = field(default_factory=list)
     codes: queue.Queue = field(default_factory=queue.Queue)  # (code, is_auto)
     farm: CardFarm = field(default_factory=CardFarm)

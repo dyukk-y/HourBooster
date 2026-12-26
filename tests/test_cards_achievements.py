@@ -1,4 +1,5 @@
-import struct
+import base64
+import json
 import time
 import unittest
 from unittest import mock
@@ -36,6 +37,32 @@ class PureTests(unittest.TestCase):
         self.assertEqual((farm.solo(), farm.warming()), (0, ()))
         farm.drops = {1: (3, 10), 2: (2, 0), 3: (1, 200)}
         self.assertEqual((farm.solo(), farm.warming(), farm.left()), (3, (1, 2), (6, 3)))
+
+
+class AccessTokenTests(unittest.TestCase):
+    def test_a_web_token_is_reused_until_it_fails_or_runs_out(self):
+        issued = []
+
+        def ask(client, method, params):
+            lifetime = 86400 if len(issued) < 3 else 60
+            payload = base64.urlsafe_b64encode(json.dumps(
+                {"exp": int(time.time()) + lifetime, "n": len(issued)}).encode()).decode()
+            issued.append("h.{0}.s".format(payload))
+            return mock.Mock(access_token=issued[-1])
+
+        self.addCleanup(library.forget_access, 7)
+        with mock.patch.object(library, "_ask", ask):
+            first = library.access_token(None, 7, "refresh")
+            self.assertEqual(library.access_token(None, 7, "refresh"), first)
+            self.assertNotEqual(library.access_token(None, 7, "other login"), first)
+            library.forget_access(7)
+            for _ in range(3):
+                library.access_token(None, 7, "other login")
+            self.assertEqual(len(issued), 3)
+            library.forget_access(7)
+            library.access_token(None, 7, "refresh")
+            library.access_token(None, 7, "refresh")
+        self.assertEqual(len(issued), 5)  # a token about to run out is not reused
 
 
 class GamesNowTests(unittest.TestCase):
@@ -229,6 +256,22 @@ class JobTests(ManagerCase):
             self.start()
             self.wait_for(lambda: len(checks) == 2, "second check")
         self.assertEqual((max(most), checks[1]), (1, ("sticker", "craft_badges")))
+
+    def test_a_broken_extra_never_interrupts_the_boost(self):
+        with mock.patch.object(library, "access_token", lambda *a: "web"), \
+                mock.patch.object(library, "owned_games", lambda *a: {}), \
+                mock.patch.object(library, "card_drops", mock.Mock(side_effect=RuntimeError)), \
+                mock.patch.object(library, "bonuses", mock.Mock(side_effect=RuntimeError)):
+            self.manager.set_autopilot(self.account.id, True)
+            self.account = self.database.get_account(self.account.id)
+            self.start()
+            self.wait_for(lambda: self.manager.get_snapshot(self.account.id).cards_state == "failing"
+                          and self.manager.get_snapshot(self.account.id).bonus_failed, "both failures")
+            with mock.patch.object(self.manager, "_run_jobs", side_effect=RuntimeError) as run, \
+                    self.assertLogs("src.steam.steam_manager", "ERROR"):
+                self.wait_for(lambda: run.called, "a bug in the extras")
+            time.sleep(0.1)
+        self.assertEqual((self.status(), len(self.world.clients)), (SessionStatus.ACTIVE, 1))
 
     def test_autopilot_leaves_badges_and_achievements_alone(self):
         self.manager.set_autopilot(self.account.id, True)
