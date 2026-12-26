@@ -321,7 +321,8 @@ class Database:
         )
 
     @staticmethod
-    def _validate_account(title: str, username: str, password: str, games: Sequence[int]) -> Tuple[str, str, str, List[int]]:
+    def _validate_account(title: str, username: str, password: str, games: Sequence[int],
+                          allow_no_games: bool = False) -> Tuple[str, str, str, List[int]]:
         title = title.strip()
         username = username.strip()
         if not title or len(title) > 48:
@@ -344,7 +345,7 @@ class Database:
                 normalised_games.append(game_id)
                 seen.add(game_id)
 
-        if not normalised_games:
+        if not normalised_games and not allow_no_games:
             raise StorageError(t("core.storage.games.empty"))
         if len(normalised_games) > 50:
             raise StorageError(t("core.storage.games.too_many"))
@@ -501,7 +502,8 @@ class Database:
             else:
                 raise StorageError(t("core.storage.field.unknown"))
 
-            title, username, password, normalised_games = self._validate_account(title, username, password, games)
+            title, username, password, normalised_games = self._validate_account(
+                title, username, password, games, allow_no_games=True)  # a reached goal may empty the list
             try:
                 with self._connection:
                     self._connection.execute(

@@ -267,3 +267,79 @@ class Bonuses:
         self._next = 0.0 if self._again else now + (RETRY_SECONDS * 12 if self.failed else BONUS_SECONDS)
         self._again = False
         return results
+
+
+def _reason(error: Exception) -> str:
+    """Safe to show: only our own errors carry a text without tokens or addresses."""
+    known = isinstance(error, (library.LibraryError, achievements.AchievementError))
+    return (str(error) if known else "") or type(error).__name__
+
+
+class Check:
+    """A read-only test of everything the extras need. ``results``: step -> (worked, detail)."""
+
+    STEPS = ("library", "access", "cards", "store", "achievements")
+
+    def __init__(self) -> None:
+        self.results: dict = {}
+        self.done = False
+        self._call: Optional[_Call] = None
+        self._futures: Optional[dict] = None
+
+    def step(self, client, steam_id: int, refresh_token: str, games: tuple) -> None:
+        if self.done:
+            return
+        if self._futures is None:
+            if self._call is None or self._call.client is not client:
+                self.results = {}
+                self._call = _Call(client, self._over_steam, steam_id, refresh_token, games)
+                return
+            if not self._call.task.ready():
+                return
+            token, error = self._call.task.value
+            if error is not None or not token:
+                reason = _reason(error) if error is not None else ""
+                for name in self.STEPS:
+                    self.results.setdefault(name, (False, reason))
+                self.done = True
+                return
+            self._futures = {"cards": web.submit(library.card_drops, steam_id, token),
+                             "store": web.submit(library.check_store, steam_id, token)}
+        for name, future in list(self._futures.items()):
+            if not future.done():
+                continue
+            del self._futures[name]
+            try:
+                result = future.result()
+                detail = (sum(result.values()), len(result)) if name == "cards" else result
+                self.results[name] = (True, detail)
+            except Exception as error:
+                library.forget_access(steam_id)
+                self.results[name] = (False, _reason(error))
+        self.done = not self._futures
+
+    def _over_steam(self, client, steam_id: int, refresh_token: str, games: tuple) -> str:
+        """The requests that need the Steam connection; returns the web token, "" without one."""
+        def attempt(name, function):
+            try:
+                result = function()
+                self.results[name] = (True, result)
+                return result
+            except Exception as error:
+                self.results[name] = (False, _reason(error))
+                return None
+
+        owned = {}
+
+        def count_games():
+            owned.update(library.owned_games(client, steam_id))
+            return len(owned)
+
+        attempt("library", count_games)
+        app_id = games[0] if games else max(owned, key=owned.get, default=0)
+        if app_id:
+            attempt("achievements", lambda: (app_id, achievements.unlock(client, steam_id, app_id, 0)[2]))
+        else:
+            self.results["achievements"] = (False, "")
+        attempt("access", lambda: bool(library.access_token(client, steam_id, refresh_token)))
+        return library.access_token(client, steam_id, refresh_token) if self.results["access"][0] else ""

@@ -8,7 +8,7 @@ from typing import List, Optional
 
 from ..storage import Account
 from .auth import TokenSteamClient
-from .jobs import AchievementJob, Bonuses, CardFarm
+from .jobs import AchievementJob, Bonuses, CardFarm, Check
 
 
 class SessionStatus:
@@ -52,6 +52,9 @@ class SessionSnapshot:
     achievements: Optional[tuple] = None  # (done, total, unlocked, protected, failed) while unlocking
     cards_state: str = ""  # "failing", "done" or "" (not read yet)
     bonus_failed: tuple = ()
+    game_seen: bool = False  # Steam confirmed that a game is running
+    check: Optional[dict] = None  # results of the self-check so far
+    check_done: bool = False
     login_lapsed: bool = False  # the login request ran out; a new one waits for the owner
 
 
@@ -87,6 +90,7 @@ class Session:
     pending_alerted: bool = False
     login_lapsed: bool = False
     jobs_after: float = 0.0
+    check: Optional[Check] = None
     credential_auths: List[float] = field(default_factory=list)
     codes: queue.Queue = field(default_factory=queue.Queue)  # (code, is_auto)
     farm: CardFarm = field(default_factory=CardFarm)
@@ -112,6 +116,9 @@ class Session:
             cards_state="failing" if self.farm.failing else "done" if self.farm.drops == {} else "",
             bonus_failed=self.bonuses.failed,
             login_lapsed=self.login_lapsed,
+            game_seen=self.game_confirmed,
+            check=dict(self.check.results) if self.check else None,
+            check_done=bool(self.check and self.check.done),
             reconnect_attempt=self.reconnect_attempt,
             down_since=self.down_since,
             retry_at=self.retry_at,

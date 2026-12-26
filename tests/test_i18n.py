@@ -1,3 +1,4 @@
+import dataclasses
 import asyncio
 import base64
 import os
@@ -152,6 +153,13 @@ class RenderTests(LanguageCase):
                 out += keyboard_texts(ui.account_keyboard(1, snap, 0, bool(secret)))
                 out.append(ui.status_label(snap))
             out += keyboard_texts(ui.edit_keyboard(1, 0, True, bool(secret)))
+            farming = dataclasses.replace(account, games=(), farm_cards=True, sticker=True)
+            check = {"library": (True, 3), "access": (False, "HTTP 401"), "cards": (True, (2, 1)),
+                     "store": (True, False), "achievements": (True, (730, 4))}
+            for snap in [*self.snapshots(), SessionSnapshot(1, SessionStatus.ACTIVE, check=check, check_done=True)]:
+                out += [ui.farm_text(farming, snap), ui.account_text(farming, self.stats(), snap)]
+                out += [ui.check_text(farming, snap, key, saved, {}) for key in (True, False) for saved in (True, False)]
+            out += keyboard_texts(ui.farm_keyboard(farming, 0)) + keyboard_texts(ui.check_keyboard(1, 0, True))
             out += [ui.code_text(account.title, "AB3DE", 12), ui.code_text(account.title, None)]
             out += keyboard_texts(ui.code_keyboard(1, 0)) + keyboard_texts(ui.code_keyboard(1, 0, expired=True))
             out.append(ui.dashboard_text([(account, self.stats(), s) for s in self.snapshots()], 3, 1, 3600))

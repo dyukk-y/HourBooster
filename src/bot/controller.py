@@ -31,6 +31,10 @@ from .ui import (
     achievements_text,
     bonuses_keyboard,
     bonuses_text,
+    check_keyboard,
+    check_text,
+    farm_keyboard,
+    farm_text,
     account_text,
     code_keyboard,
     code_text,
@@ -199,7 +203,9 @@ class BoosterController:
             "gshare": self.set_priority,
             "goal": self.ask_goal,
             "online": self.toggle_online,
-            "farm": self.toggle_farm,
+            "farm": self.open_farm,
+            "cards": self.toggle_cards,
+            "check": self.run_check,
             "auto": self.toggle_autopilot,
             "renew": self.renew_login,
             "ach": self._achievements_screen,
@@ -330,8 +336,8 @@ class BoosterController:
         await self.ui.show_for_chat(
             chat_id,
             account_text(account, stats, snapshot, detailed=detailed, game_names=names, hours=hours),
-            account_keyboard(account.id, snapshot, page, bool(account.shared_secret), account.online, goals,
-                             account.farm_cards, self._autopilot(account)),
+            account_keyboard(account.id, snapshot, page, bool(account.shared_secret), goals,
+                             self._autopilot(account)),
         )
         if start_refresh and snapshot.status in LIVE_STATUSES:
             self.ui.start_live_refresh(
@@ -514,7 +520,7 @@ class BoosterController:
         if account is not None:
             self.database.set_online(account.id, not account.online)
             self.sessions.update_live(self.database.get_account(account.id))
-        await self.render_account(chat_id, call.account_id, call.page, True)
+        await self._render_edit_menu(chat_id, call.account_id, call.page)
 
     @staticmethod
     def _autopilot(account: Account) -> bool:
@@ -530,11 +536,53 @@ class BoosterController:
         self.sessions.renew_login(call.account_id)
         await self.render_account(chat_id, call.account_id, call.page, True)
 
-    async def toggle_farm(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+    async def open_farm(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        await state.clear()
+        await self.render_farm(chat_id, call.account_id, call.page, True)
+
+    async def toggle_cards(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
         account = self.database.get_account(call.account_id)
         if account is not None:
             self.sessions.set_farm_cards(account.id, not account.farm_cards)
-        await self.render_account(chat_id, call.account_id, call.page, True)
+        await self.render_farm(chat_id, call.account_id, call.page, True)
+
+    async def render_farm(self, chat_id: int, account_id: int, page: int, start_refresh: bool) -> None:
+        account = self.database.get_account(account_id)
+        if account is None:
+            await self.render_home(chat_id, page, True)
+            return
+        snapshot = self.sessions.get_snapshot(account.id)
+        await self.ui.show_for_chat(chat_id, farm_text(account, snapshot), farm_keyboard(account, page))
+        self._refresh_while(chat_id, start_refresh, snapshot.status in LIVE_STATUSES,
+                            lambda: self.render_farm(chat_id, account_id, page, False))
+
+    def _refresh_while(self, chat_id: int, start: bool, live: bool, render) -> None:
+        if start and live:
+            self.ui.start_live_refresh(chat_id, render, interval=LIVE_REFRESH_SECONDS)
+        elif not live:
+            self.ui.stop_live_refresh(chat_id)
+
+    async def run_check(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
+        await state.clear()
+        self.sessions.start_check(call.account_id)
+        await self.render_check(chat_id, call.account_id, call.page, True)
+
+    async def render_check(self, chat_id: int, account_id: int, page: int, start_refresh: bool) -> None:
+        account = self.database.get_account(account_id)
+        if account is None:
+            await self.render_home(chat_id, page, True)
+            return
+        snapshot = self.sessions.get_snapshot(account.id)
+        worked, detail = (snapshot.check or {}).get("achievements", (False, ""))
+        names = await self.game_names.get_names([detail[0]]) if worked else {}
+        if not self.ui.is_current_screen(chat_id):
+            return
+        await self.ui.show_for_chat(
+            chat_id,
+            check_text(account, snapshot, self.database.encrypted, self.sessions.login_is_saved(account.id), names),
+            check_keyboard(account.id, page, snapshot.check_done or snapshot.check is None))
+        self._refresh_while(chat_id, start_refresh, snapshot.check is not None and not snapshot.check_done,
+                            lambda: self.render_check(chat_id, account_id, page, False))
 
     async def _achievements_screen(self, chat_id: int, call: AccountCallback, state: FSMContext) -> None:
         await state.clear()
@@ -546,7 +594,9 @@ class BoosterController:
                                       or (call.action == "achone" and call.arg.isdigit())):
             app_ids = {"achone": [int(call.arg)] if call.arg else None,
                        "achlist": list(account.games)}.get(call.action)
-            if app_ids and set(app_ids) <= set(account.achievement_skip):
+            if app_ids == []:
+                note = t("bot.account.no_games")  # an empty list must not turn into "all games"
+            elif app_ids and set(app_ids) <= set(account.achievement_skip):
                 note = t("bot.ach.skipped")
             elif not self.sessions.start_achievements(call.account_id, app_ids):
                 note = t("bot.ach.busy")
@@ -814,7 +864,8 @@ class BoosterController:
         await self.ui.show_for_chat(
             chat_id,
             text,
-            edit_keyboard(account_id, page, bool(account.custom_game_name), bool(account.shared_secret)),
+            edit_keyboard(account_id, page, bool(account.custom_game_name), bool(account.shared_secret),
+                          account.online),
         )
 
     async def begin_edit_field(

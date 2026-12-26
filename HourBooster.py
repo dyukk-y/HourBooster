@@ -84,7 +84,7 @@ async def main(database_path: Path, setup: bool = False) -> None:
             logger.warning(t("core.main.commands_failed", error=type(error).__name__))
         logger.info(t("core.main.started"))
         notifications = asyncio.create_task(send_session_alerts(bot, app_config.allowed_user_id, sessions.alerts,
-                                                                database))
+                                                                database, controller.game_names))
         sessions.autostart()
         await wait_for_telegram(bot)
         await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types())

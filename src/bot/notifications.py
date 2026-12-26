@@ -4,6 +4,7 @@ import asyncio
 import html
 import logging
 import queue
+import re
 import time
 
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
@@ -14,6 +15,7 @@ from .rich import to_plain, to_rich
 logger = logging.getLogger(__name__)
 
 
+GAME_TAG = re.compile(r"\[app:(\d+)\]")
 DIGEST_SECONDS = 24 * 3600
 DIGEST_CHECK_SECONDS = 60.0
 
@@ -39,6 +41,15 @@ async def _deliver(bot, owner_id: int, text: str, label: object, silent: bool = 
             return
 
 
+async def name_games(text: str, game_names) -> str:
+    """Put game names in place of the ``[app:ID]`` tags; the ID stays when Steam does not tell the name."""
+    app_ids = [int(app_id) for app_id in GAME_TAG.findall(text)]
+    if not app_ids:
+        return text
+    names = await game_names.get_names(app_ids)
+    return GAME_TAG.sub(lambda tag: html.escape(names.get(int(tag[1]), "App " + tag[1])), text)
+
+
 def digest_text(events: list) -> str:
     text = "<h3>{0}</h3>\n".format(t("bot.digest.title"))
     for title in dict.fromkeys(title for _, title, _ in events):
@@ -49,20 +60,20 @@ def digest_text(events: list) -> str:
     return text
 
 
-async def send_digest(bot, owner_id: int, database) -> bool:
+async def send_digest(bot, owner_id: int, database, game_names) -> bool:
     """Send the collected news unless a summary went out less than a day ago."""
     if time.time() - float(database.get_setting("digest_at") or 0) < DIGEST_SECONDS:
         return False
     events = database.list_events()
     if not events:
         return False
-    await _deliver(bot, owner_id, digest_text(events), "-", silent=True)
+    await _deliver(bot, owner_id, await name_games(digest_text(events), game_names), "-", silent=True)
     database.delete_events(events[-1][0])
     database.set_settings({"digest_at": str(int(time.time()))})
     return True
 
 
-async def send_session_alerts(bot, owner_id: int, alerts: queue.Queue, database) -> None:
+async def send_session_alerts(bot, owner_id: int, alerts: queue.Queue, database, game_names) -> None:
     next_digest = time.monotonic() + DIGEST_CHECK_SECONDS
     while True:
         try:
@@ -70,9 +81,9 @@ async def send_session_alerts(bot, owner_id: int, alerts: queue.Queue, database)
         except queue.Empty:
             if time.monotonic() >= next_digest:
                 next_digest = time.monotonic() + DIGEST_CHECK_SECONDS
-                await send_digest(bot, owner_id, database)
+                await send_digest(bot, owner_id, database, game_names)
             await asyncio.sleep(0.5)
             continue
         icon = "✅" if kind == "ok" else "⚠️"
-        await _deliver(bot, owner_id, "<h3>{0} {1}</h3>\n{2}".format(icon, html.escape(title), html.escape(reason)),
-                       account_id)
+        text = await name_games(html.escape(reason), game_names)
+        await _deliver(bot, owner_id, "<h3>{0} {1}</h3>\n{2}".format(icon, html.escape(title), text), account_id)

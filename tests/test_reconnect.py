@@ -589,6 +589,45 @@ class KickAndPauseTests(ManagerCase):
         self.assertGreaterEqual(hours[570][0], 0.5)
         self.assertEqual(hours[570][2], 0)
 
+    def reach_the_last_goal(self):
+        self.account = self.database.update_account(self.account.id, "games", [730])
+        self.database.set_goal(self.account.id, 730, 0.3)
+        self.start()
+
+    def test_the_last_goal_stops_an_account_with_nothing_else_to_do(self):
+        with mock.patch.object(steam_manager, "HOURS_FLUSH_SECONDS", 0.1):
+            self.reach_the_last_goal()
+            self.wait_status(SessionStatus.STOPPED)
+        self.assertEqual(self.database.get_account(self.account.id).games, (730,))
+        self.assertIn("[app:730]", self.drain_alerts()[0][2])
+
+    def test_the_last_goal_does_not_stop_the_farming(self):
+        with mock.patch.object(steam_manager, "HOURS_FLUSH_SECONDS", 0.1), \
+                mock.patch.object(self.manager, "_run_jobs"):
+            self.account = self.database.set_option(self.account.id, "sticker", True)
+            self.reach_the_last_goal()
+            client = None
+            self.wait_for(lambda: self.world.clients and self.world.clients[0].played == [], "no games")
+            client = self.world.clients[0]
+            client.say(EMsg.ClientPlayingSessionState, playing_blocked=False, playing_app=0)
+            time.sleep(0.1)
+            self.assertEqual((self.status(), client.played), (SessionStatus.ACTIVE, []))
+            self.assertFalse(self.database.get_account_stats(self.account.id).is_active)  # no empty hours
+            self.assertEqual(self.drain_alerts(), [])
+            self.assertEqual(self.database.list_events()[0][2],
+                             t("steam.alert.goal_farm", game="[app:730]", hours="{0:g}".format(0.3 / 3600)))
+
+            self.database.update_account(self.account.id, "title", "Renamed")  # still editable with no games
+            self.manager.update_live(self.database.update_account(self.account.id, "games", [570]))
+            self.wait_for(lambda: client.played == [570], "a new game")
+            self.wait_for(lambda: self.database.get_account_stats(self.account.id).is_active, "hours again")
+
+            self.manager.update_live(self.database.update_account(self.account.id, "games", []))
+            self.wait_for(lambda: client.played == [], "no games again")
+            self.manager.set_bonus(self.account.id, "sticker", False)
+            self.wait_status(SessionStatus.STOPPED)
+        self.assertEqual(self.drain_alerts()[0][2], t("steam.alert.nothing_left"))
+
     def test_events_of_a_replaced_client_are_ignored(self):
         self.start()
         self.wait_status(SessionStatus.ACTIVE)

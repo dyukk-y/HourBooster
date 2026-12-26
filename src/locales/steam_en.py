@@ -65,8 +65,6 @@ MESSAGES = {
     "steam.guard.other_login": "This maFile belongs to a different Steam login, check the file.",
     "steam.guard.otpauth_no_secret": "The otpauth link has no secret parameter.",
     "steam.guard.otpauth_unreadable": "Could not read the secret from the otpauth link.",
-    'steam.alert.goal': 'Goal reached: {hours} h in game {app_id}. Removed it from the list.',
-    'steam.alert.goal_last': 'Goal reached: {hours} h in game {app_id}. No other games left, the account is stopped.',
     'steam.alert.achievements_done': 'Achievements finished. Games: {done}/{total}, unlocked: {unlocked}, protected: {protected}, errors: {failed}.',
     'steam.alert.sticker': 'Took the free sale sticker.',
     'steam.alert.free_games': 'Added to the library for free: {names}.',
@@ -76,4 +74,8 @@ MESSAGES = {
     'steam.session.too_many_logins': 'Too many password logins, taking a break for up to an hour.',
     'steam.alert.cards_done': 'All cards have dropped. If new ones appear, I will farm them myself.',
     'steam.duration.hours': '{count} h',
+    'steam.alert.goal': 'Goal reached: {hours} h in {game}. Removed the game from the list.',
+    'steam.alert.goal_farm': 'Goal reached: {hours} h in {game}. No games are left on the list, farming goes on.',
+    'steam.alert.goal_last': 'Goal reached: {hours} h in {game}. No other games or tasks, the account is stopped.',
+    'steam.alert.nothing_left': 'All done: no games on the list and farming is off. The account is stopped.',
 }

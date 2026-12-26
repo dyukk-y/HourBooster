@@ -128,6 +128,28 @@ class GamePickerTests(ControllerCase):
         self.assertIn(i18n.t("bot.button.autopilot_off"), self.last_screen()[1])
         self.assertFalse(self.database.get_account(self.account.id).farm_cards)
 
+    async def test_the_card_is_short_and_farming_has_its_own_screen(self):
+        account = self.account.id
+        await self.press("account:{0}:0".format(account))
+        self.assertLessEqual(len(self.last_screen()[1]), 7)
+        await self.press("farm:{0}:0".format(account))
+        self.assertIn(i18n.t("bot.button.check"), self.last_screen()[1])
+        await self.press("cards:{0}:0".format(account))
+        self.assertIn(i18n.t("bot.button.cards_on"), self.last_screen()[1])
+        self.assertTrue(self.database.get_account(account).farm_cards)
+        await self.press("check:{0}:0".format(account))
+        self.assertIn(i18n.t("bot.check.start_first"), self.last_screen()[0])
+        await self.press("edit:{0}:0".format(account))
+        self.assertIn(i18n.t("bot.button.delete"), self.last_screen()[1])
+        await self.press("online:{0}:0".format(account))
+        self.assertIn(i18n.t("bot.button.online"), self.last_screen()[1])
+
+    async def test_an_empty_list_never_means_all_games(self):
+        self.database.update_account(self.account.id, "games", [])
+        with mock.patch.object(self.sessions, "start_achievements") as start:
+            await self.press("achlist:{0}:0".format(self.account.id))
+        start.assert_not_called()
+
     async def test_a_left_out_game_is_explained(self):
         self.database.set_option(self.account.id, "achievement_skip", [730])
         await self.press("achone:{0}:730:0".format(self.account.id))

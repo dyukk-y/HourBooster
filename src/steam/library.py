@@ -139,6 +139,20 @@ def claim_sticker(http: requests.Session, steam_id: int, token: str) -> bool:
     return bool(answer.json().get("response", {}).get("communityitemid"))
 
 
+def check_store(steam_id: int, token: str) -> bool:
+    """Whether the store takes the web token; claims nothing. The result says if a sticker is waiting."""
+    try:
+        with _web(steam_id, token) as http:
+            answer = http.get(REWARDS + "CanClaimItem/v1", params={"access_token": token},
+                              headers={"Referer": STORE}, timeout=20)
+            answer.raise_for_status()
+            return bool(answer.json().get("response", {}).get("can_claim"))
+    except requests.HTTPError as error:
+        raise LibraryError("HTTP {0}".format(error.response.status_code)) from None
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise LibraryError(type(error).__name__) from None
+
+
 def craft_badges(http: requests.Session, steam_id: int) -> int:
     """One level of every ordinary badge whose card set is complete; returns how many were made."""
     games = [game for page in _badge_pages(http, steam_id) for game in parse_craftable(page)]

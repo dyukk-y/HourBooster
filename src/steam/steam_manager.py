@@ -11,7 +11,7 @@ from steam.client import EResult
 from steam.enums import EPersonaState
 from steam.enums.emsg import EMsg
 from .auth import MAX_GAMES, AuthError, SteamAuth, THROTTLE_DELAY, TokenSteamClient, refresh_token_expiry
-from .jobs import AchievementJob, Bonuses, CardFarm
+from .jobs import AchievementJob, Bonuses, CardFarm, Check
 from .guard import generate_code, seconds_to_next_window, steam_clock
 from .session import (
     AWAITING, LIVE_STATUSES, AuthExpired, Retry, Session, SessionSnapshot, SessionStatus, Stop, StoredToken,
@@ -51,6 +51,7 @@ BONUSES = ("sticker", "free_games", "craft_badges")
 AUTOPILOT_BONUSES = ("sticker", "free_games")
 UNEXPECTED_RETRIES = 5  # unexplained errors in a row before the retries become rare
 BAD_CREDENTIALS = 5
+GAME_TAG = "[app:{0}]"  # in messages; the bot puts the game's name there when it sends them
 JOBS_BREAK = 300.0  # after an unexpected error in cards, bonuses or achievements
 REQUEST_GONE = (9, 27)  # Steam no longer knows the login request, or it expired
 THROTTLED_RESULTS = frozenset({EResult.RateLimitExceeded, EResult.AccountLoginDeniedThrottle})
@@ -250,7 +251,7 @@ class SteamSessionManager:
                 # The other device left; play our games again (rate-limited, the hold loop retries).
                 self._resume_games(session, client)
                 return
-            lost_game = session.game_confirmed and not app_id
+            lost_game = session.game_confirmed and not app_id and not self._idle(session)
             if session.was_active and (blocked or lost_game):
                 if session.status == SessionStatus.PAUSED:
                     return
@@ -263,9 +264,7 @@ class SteamSessionManager:
             elif not blocked and app_id:
                 session.game_confirmed = True
                 if session.status == SessionStatus.PAUSED:
-                    self._database.start_boost(session.account.id)
-                    session.boost_recorded = True
-                    session.counted_at = time.monotonic()
+                    self._begin_boost(session)
                     session.status = SessionStatus.ACTIVE
                     session.error = ""
                     session.sent_games = ()  # the hold loop reports them again
@@ -276,9 +275,7 @@ class SteamSessionManager:
             return
         session.last_resume_at = now
         self._send_games(session, client)
-        self._database.start_boost(session.account.id)
-        session.boost_recorded = True
-        session.counted_at = time.monotonic()
+        self._begin_boost(session)
         session.status = SessionStatus.ACTIVE
         session.error = ""
         session.game_confirmed = False
@@ -332,17 +329,46 @@ class SteamSessionManager:
             hours = self._database.game_hours(account.id)[app_id][2] / 3600
             self._database.set_goal(account.id, app_id, 0)
             left = [game for game in session.account.games if game != app_id]
-            if left:
+            if left or self._has_extras(session):
                 session.account = self._database.update_account(account.id, "games", left)
-                self._report(session, t("steam.alert.goal", app_id=app_id, hours="{0:g}".format(hours)))
+                self._report(session, t("steam.alert.goal" if left else "steam.alert.goal_farm",
+                                        game=GAME_TAG.format(app_id), hours="{0:g}".format(hours)))
             else:  # nothing left to boost
-                self._notify(session, t("steam.alert.goal_last", app_id=app_id, hours="{0:g}".format(hours)), "ok")
+                self._notify(session, t("steam.alert.goal_last", game=GAME_TAG.format(app_id), hours="{0:g}".format(hours)), "ok")
                 self.stop(account.id)
 
     def _send_games(self, session: Session, client: TokenSteamClient) -> None:
         self._book_hours(session)
         session.sent_games = self._games_now(session)
         client.set_played_games(*session.sent_games)
+        if self._idle(session):
+            self._end_boost(session)
+            session.game_confirmed = False
+        elif session.status == SessionStatus.ACTIVE:
+            self._begin_boost(session)
+
+    @staticmethod
+    def _idle(session: Session) -> bool:
+        """Online with nothing to run: the list is empty and no card or achievement game is due."""
+        return bool(session.sent_games) and not any(session.sent_games)
+
+    def _begin_boost(self, session: Session) -> None:
+        if session.boost_recorded or self._idle(session):
+            return
+        self._database.start_boost(session.account.id)
+        session.boost_recorded = True
+        session.counted_at = time.monotonic()
+
+    @staticmethod
+    def _has_extras(session: Session) -> bool:
+        account = session.account
+        return account.farm_cards or session.job is not None or any(getattr(account, name) for name in BONUSES)
+
+    def _stop_when_useless(self, session: Session) -> None:
+        account = session.account
+        if not account.games and not account.custom_game_name and not self._has_extras(session):
+            self._notify(session, t("steam.alert.nothing_left"), "ok")
+            self.stop(account.id)
 
     def _logged_off(self, session: Session, client: TokenSteamClient, message) -> None:
         with self._lock:
@@ -554,6 +580,7 @@ class SteamSessionManager:
             with self._lock:
                 if session.status == SessionStatus.PAUSED and not session.playing_blocked:
                     self._resume_games(session, client)
+                self._stop_when_useless(session)
                 if session.status == SessionStatus.ACTIVE:
                     if (session.counted_at is not None
                             and time.monotonic() - session.counted_at >= HOURS_FLUSH_SECONDS):
@@ -578,6 +605,8 @@ class SteamSessionManager:
         token = self._tokens.get(session.account.id)
         if token is None or session.cancelled.is_set():
             return
+        if session.check is not None:
+            session.check.step(client, token.steam_id, token.token, session.account.games)
         if session.account.farm_cards and session.status == SessionStatus.ACTIVE:
             outcome = session.farm.step(client, token.steam_id, token.token)
             if outcome == "done":
@@ -623,6 +652,18 @@ class SteamSessionManager:
         for name in AUTOPILOT_BONUSES:
             self.set_bonus(account_id, name, enabled)
         self.set_farm_cards(account_id, enabled)
+
+    def start_check(self, account_id: int) -> None:
+        """Begin a self-check on a connected account; its results appear in the snapshot."""
+        with self._lock:
+            session = self._sessions.get(int(account_id))
+            if (session is not None and session.status in (SessionStatus.ACTIVE, SessionStatus.PAUSED)
+                    and (session.check is None or session.check.done)):
+                session.check = Check()
+                session.jobs_after = 0.0
+
+    def login_is_saved(self, account_id: int) -> bool:
+        return self._database.load_token(int(account_id)) is not None
 
     def active_count(self) -> int:
         with self._lock:
@@ -841,9 +882,7 @@ class SteamSessionManager:
             if session.account.online:
                 self._send_status(session, client)
             self._send_games(session, client)
-            self._database.start_boost(session.account.id)
-            session.boost_recorded = True
-            session.counted_at = time.monotonic()
+            self._begin_boost(session)
             session.status = SessionStatus.ACTIVE
             session.error = ""
             session.was_active = True

@@ -273,6 +273,30 @@ class JobTests(ManagerCase):
             time.sleep(0.1)
         self.assertEqual((self.status(), len(self.world.clients)), (SessionStatus.ACTIVE, 1))
 
+    def test_the_check_reads_everything_and_reports_what_failed(self):
+        unlock = mock.Mock(return_value=(0, 1, 4))
+        with mock.patch.object(library, "access_token", lambda *a: "web"), \
+                mock.patch.object(library, "owned_games", lambda *a: {1: 1, 2: 2}), \
+                mock.patch.object(library, "card_drops", lambda *a: {440: 3, 10: 1}), \
+                mock.patch.object(library, "check_store", mock.Mock(side_effect=library.LibraryError("HTTP 401"))), \
+                mock.patch.object(achievements, "unlock", unlock):
+            self.manager.start_check(self.account.id)  # not connected: nothing happens
+            self.assertIsNone(self.manager.get_snapshot(self.account.id).check)
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            self.manager.start_check(self.account.id)
+            self.wait_for(lambda: self.manager.get_snapshot(self.account.id).check_done, "the check")
+            self.assertEqual(self.manager.get_snapshot(self.account.id).check, {
+                "library": (True, 2), "access": (True, True), "cards": (True, (4, 2)),
+                "store": (False, "HTTP 401"), "achievements": (True, (730, 4))})
+            unlock.assert_called_once_with(mock.ANY, mock.ANY, 730, 0)  # 0: look, do not unlock
+
+            with mock.patch.object(library, "access_token", mock.Mock(side_effect=ValueError("secret"))):
+                self.manager.start_check(self.account.id)
+                self.wait_for(lambda: self.manager.get_snapshot(self.account.id).check_done, "second check")
+            check = self.manager.get_snapshot(self.account.id).check
+        self.assertEqual((check["access"], check["cards"][0], check["library"]), ((False, "ValueError"), False, (True, 2)))
+
     def test_autopilot_leaves_badges_and_achievements_alone(self):
         self.manager.set_autopilot(self.account.id, True)
         account = self.database.get_account(self.account.id)

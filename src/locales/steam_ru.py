@@ -65,8 +65,6 @@ MESSAGES = {
     "steam.guard.other_login": "maFile принадлежит другому логину Steam, проверьте файл.",
     "steam.guard.otpauth_no_secret": "В otpauth-ссылке нет параметра secret.",
     "steam.guard.otpauth_unreadable": "Не удалось прочитать secret из otpauth-ссылки.",
-    'steam.alert.goal': 'Цель достигнута: {hours} ч в игре {app_id}. Убрал её из списка.',
-    'steam.alert.goal_last': 'Цель достигнута: {hours} ч в игре {app_id}. Других игр нет, аккаунт остановлен.',
     'steam.alert.achievements_done': 'Достижения готовы. Игр: {done}/{total}, открыто: {unlocked}, защищено: {protected}, ошибок: {failed}.',
     'steam.alert.sticker': 'Забрал бесплатный стикер распродажи.',
     'steam.alert.free_games': 'Добавил в библиотеку бесплатно: {names}.',
@@ -76,4 +74,8 @@ MESSAGES = {
     'steam.session.too_many_logins': 'Слишком частые входы по паролю, делаю перерыв до часа.',
     'steam.alert.cards_done': 'Все карточки выпали. Если появятся новые, займусь ими сам.',
     'steam.duration.hours': '{count} ч',
+    'steam.alert.goal': 'Цель достигнута: {hours} ч в {game}. Убрал игру из списка.',
+    'steam.alert.goal_farm': 'Цель достигнута: {hours} ч в {game}. Игр в списке больше нет, продолжаю фармить остальное.',
+    'steam.alert.goal_last': 'Цель достигнута: {hours} ч в {game}. Других игр и задач нет, аккаунт остановлен.',
+    'steam.alert.nothing_left': 'Всё сделано: игр в списке нет, фарм выключен. Аккаунт остановлен.',
 }

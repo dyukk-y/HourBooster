@@ -20,10 +20,11 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.database.close)
         self.account = self.database.create_account("Main", "login", "pw", [730])
         self.bot = mock.AsyncMock()
+        self.names = mock.Mock(get_names=mock.AsyncMock(return_value={730: "Counter <2>"}))
 
     async def send(self, now):
         with mock.patch.object(notifications.time, "time", return_value=now):
-            return await notifications.send_digest(self.bot, 1, self.database)
+            return await notifications.send_digest(self.bot, 1, self.database, self.names)
 
     async def test_news_come_silently_and_at_most_once_a_day(self):
         self.assertFalse(await self.send(1_000_000))
@@ -41,10 +42,14 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bot.send_rich_message.await_count, 2)
         self.assertEqual(self.database.list_events(), [])
 
+    async def test_games_are_called_by_name(self):
+        text = await notifications.name_games("a [app:730] b [app:5]", self.names)
+        self.assertEqual(text, "a Counter &lt;2&gt; b App 5")
+
     async def test_urgent_messages_are_sent_at_once_with_sound(self):
         alerts = queue.Queue()
         alerts.put((1, "Main", "code needed", "warning"))
-        task = asyncio.create_task(notifications.send_session_alerts(self.bot, 1, alerts, self.database))
+        task = asyncio.create_task(notifications.send_session_alerts(self.bot, 1, alerts, self.database, self.names))
         await asyncio.sleep(0.05)
         task.cancel()
         self.assertFalse(self.bot.send_rich_message.call_args.kwargs["disable_notification"])
