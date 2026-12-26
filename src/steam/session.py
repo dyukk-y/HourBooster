@@ -74,7 +74,7 @@ class Session:
     game_confirmed: bool = False
     playing_blocked: bool = False
     logoff_result: Optional[int] = None
-    last_resume_at: float = 0.0
+    last_resume_at: float = float("-inf")  # never yet; the monotonic clock may start near zero
     sent_games: tuple = ()  # (App IDs, custom name) last reported to Steam
     games_since: float = 0.0  # start of the priority rotation
     counted_at: Optional[float] = None  # per-game time is booked up to here; None while not boosting

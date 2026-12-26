@@ -556,6 +556,11 @@ class KickAndPauseTests(ManagerCase):
         self.assertEqual(self.status(), SessionStatus.ACTIVE)
         self.assertTrue(self.database.get_account_stats(self.account.id).is_active)
 
+    def test_resuming_does_not_depend_on_how_long_the_computer_is_on(self):
+        booted, real = time.monotonic(), time.monotonic
+        with mock.patch.object(time, "monotonic", lambda: real() - booted):
+            self.test_reconnect_while_another_device_plays_pauses_then_resumes()
+
     def test_games_edited_while_running_are_sent_at_once(self):
         self.start()
         self.wait_status(SessionStatus.ACTIVE)
