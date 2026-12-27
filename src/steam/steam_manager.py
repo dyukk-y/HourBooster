@@ -48,7 +48,7 @@ TRANSIENT_RESULTS = frozenset({
     EResult.AccountLoginDeniedThrottle,
 })
 BONUSES = ("sticker", "free_games", "craft_badges")
-AUTOPILOT_BONUSES = ("sticker", "free_games")
+AUTOPILOT_BONUSES = BONUSES
 UNEXPECTED_RETRIES = 5  # unexplained errors in a row before the retries become rare
 BAD_CREDENTIALS = 5
 GAME_TAG = "[app:{0}]"  # in messages; the bot puts the game's name there when it sends them
@@ -418,6 +418,10 @@ class SteamSessionManager:
 
     def autostart(self) -> int:
         """Resume the accounts that were running (and not stopped by hand) when the bot last exited."""
+        if not self._database.get_setting("autopilot_applied"):  # once for accounts made before it was the default
+            for account_id in self._database.account_ids():
+                self.set_autopilot(account_id, True)
+            self._database.set_settings({"autopilot_applied": "1"})
         started = 0
         for account in self._database.list_autostart_accounts():
             if not self.has_live_session(account.id):
@@ -643,7 +647,7 @@ class SteamSessionManager:
         if results is None:
             return
         if results.get("sticker"):
-            self._report(session, t("steam.alert.sticker"))
+            self._report(session, t("steam.alert.sticker", count=results["sticker"]))
         if results.get("free_games"):
             self._report(session, t("steam.alert.free_games", names=", ".join(results["free_games"])))
         if results.get("craft_badges"):
@@ -658,7 +662,7 @@ class SteamSessionManager:
                 session.bonuses.check_now()
 
     def set_autopilot(self, account_id: int, enabled: bool) -> None:
-        """Everything that is safe to run unattended; badges (cards are spent) and achievements stay separate."""
+        """Cards, gifts, giveaways and badges; achievements stay separate: they cannot be taken back."""
         for name in AUTOPILOT_BONUSES:
             self.set_bonus(account_id, name, enabled)
         self.set_farm_cards(account_id, enabled)

@@ -66,7 +66,7 @@ MESSAGES = {
     "steam.guard.otpauth_no_secret": "В otpauth-ссылке нет параметра secret.",
     "steam.guard.otpauth_unreadable": "Не удалось прочитать secret из otpauth-ссылки.",
     'steam.alert.achievements_done': 'Достижения готовы. Игр: {done}/{total}, открыто: {unlocked}, защищено: {protected}, ошибок: {failed}.',
-    'steam.alert.sticker': 'Забрал бесплатный стикер распродажи.',
+    'steam.alert.sticker': 'Забрал бесплатных подарков Steam: {count}.',
     'steam.alert.free_games': 'Добавил в библиотеку бесплатно: {names}.',
     'steam.alert.badges': 'Сделал значков: {count}.',
     'steam.session.login_expired': 'Запрос на вход истёк. Введите свежий код, и я войду. Ничего запускать заново не нужно.',

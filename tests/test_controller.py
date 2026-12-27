@@ -214,7 +214,11 @@ class GamePickerTests(ControllerCase):
         await self.press("gdone:0:0")
         self.assertEqual(self.database.count_accounts(), 1)
         await self.press("gadd:0:570:0")
-        await self.press("gdone:0:0")
+        with mock.patch.object(self.sessions, "start") as start:
+            await self.press("gdone:0:0")
+        started = start.call_args.args[0]
+        self.assertEqual(started.username, "login")  # nothing else to press: it starts by itself
+        self.assertTrue(self.database.get_account(started.id).farm_cards)
         accounts = self.database.find_accounts_by_username("login")
         self.assertEqual(sorted((a.title, a.games) for a in accounts), [("Main", (730,)), ("login", (570,))])
 

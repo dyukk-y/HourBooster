@@ -383,11 +383,11 @@ class JobTests(ManagerCase):
             check = self.manager.get_snapshot(self.account.id).check
         self.assertEqual((check["access"], check["cards"][0], check["library"]), ((False, "ValueError"), False, (True, 2)))
 
-    def test_autopilot_leaves_badges_and_achievements_alone(self):
+    def test_autopilot_does_everything_but_achievements(self):
         self.manager.set_autopilot(self.account.id, True)
         account = self.database.get_account(self.account.id)
         self.assertEqual((account.farm_cards, account.sticker, account.free_games), (True, True, True))
-        self.assertEqual((account.craft_badges, account.achievement_job), (False, ""))
+        self.assertEqual((account.craft_badges, account.achievement_job), (True, ""))
 
 
 class FakeWeb:
@@ -414,6 +414,8 @@ class BonusWebTests(unittest.TestCase):
         patch = mock.patch.object(library, "WEB_PAUSE", 0)
         patch.start()
         self.addCleanup(patch.stop)
+        for memory in (library._queue_walked, library._shop, library._claimed_packages):
+            memory.clear()
 
     def test_only_a_paid_game_given_away_is_added(self):
         def details(kind, price=0, saving="-100% ", licence=True):
@@ -424,6 +426,8 @@ class BonusWebTests(unittest.TestCase):
 
         self.assertEqual(library.giveaway_package(details("game")), 77)
         self.assertIsNone(library.giveaway_package(details("dlc")))
+        dlc = {**details("dlc"), "fullgame": {"appid": "10", "name": "Base"}}
+        self.assertEqual((library.giveaway_package(dlc, {10}), library.giveaway_package(dlc, {11})), (77, None))
         self.assertIsNone(library.giveaway_package(details("game", 599, "-80% ", False)))
 
         rows = "".join('<a href="#" data-ds-appid="{0}"><div data-price-final="0" data-discount="{1}"></div></a>'.format(
@@ -434,21 +438,57 @@ class BonusWebTests(unittest.TestCase):
         (url, data), = http.posted
         self.assertTrue(url.endswith("/addfreelicense/77"))
         self.assertTrue(data["sessionid"])
+        self.assertEqual(library.claim_giveaways(http, {10}), [])  # not twice, even when it is not listed as owned
 
     def test_ordinary_badges_are_crafted_and_foil_ones_are_not(self):
         page = ('g_steamID = "1" <a class="badge_craft_button" href="https://steamcommunity.com/id/x/gamecards/440/">'
                 '<a class="badge_craft_button" href="https://steamcommunity.com/id/x/gamecards/570/?border=1">')
-        http = FakeWeb({"ajaxcraftbadge": {"success": 1}, "/badges/": page})
-        self.assertEqual(library.craft_badges(http, 1), 1)
-        self.assertEqual(http.posted[0][1]["appid"], 440)
+        pages = [page, page.replace("440", "2000"), 'g_steamID = "1"']  # crafting brought a set of sale cards
+        http = FakeWeb({"ajaxcraftbadge": {"success": 1}})
+        http.get = lambda url, **kwargs: mock.Mock(text=pages.pop(0))
+        self.assertEqual(library.craft_badges(http, 1), 2)
+        self.assertEqual([data["appid"] for _, data in http.posted], [440, 2000])
 
-    def test_sticker_is_claimed_only_when_offered(self):
-        http = FakeWeb({"CanClaimItem": {"response": {"next_claim_time": 5}}})
-        self.assertFalse(library.claim_sticker(http, 1, "t"))
-        self.assertEqual(http.posted, [])
-        http = FakeWeb({"CanClaimItem": {"response": {"can_claim": True}},
-                        "ClaimItem": {"response": {"communityitemid": "9"}}})
-        self.assertTrue(library.claim_sticker(http, 1, "t"))
+    def test_a_refused_badge_is_not_tried_forever(self):
+        page = 'g_steamID = "1" <a class="badge_craft_button" href="https://steamcommunity.com/id/x/gamecards/440/">'
+        http = FakeWeb({"ajaxcraftbadge": {"success": 2}, "/badges/": page})
+        self.assertEqual((library.craft_badges(http, 1), len(http.posted)), (0, 1))
+
+    def gifts(self, claimable, redeem_status=200):
+        """The posted addresses and the number of gifts; ``claimable`` answers "is there a sale item" in turn."""
+        shop = [{"defid": 1, "type": 1, "active": True, "point_cost": "0"},
+                {"defid": 2, "type": 1, "active": True, "point_cost": "100"},
+                {"defid": 3, "type": 6, "active": True, "point_cost": "0"}]
+        http = FakeWeb({"/ClaimItem": {"response": {"communityitemid": "9"}}, "SkipDiscoveryQueueItem": {},
+                        "GetDiscoveryQueue": {"response": {"appids": [10, 20]}},
+                        "QueryRewardItems": {"response": {"definitions": shop, "next_cursor": ""}},
+                        "RedeemPoints": {"response": {"communityitemid": "5"}}})
+        answer = http.answer
+
+        def answers(url):
+            if "CanClaimItem" in url:
+                return mock.Mock(json=lambda: {"response": {"can_claim": claimable.pop(0)}})
+            reply = answer(url)
+            if "RedeemPoints" in url:
+                reply.status_code = redeem_status
+                reply.ok = redeem_status == 200
+            return reply
+
+        http.answer = answers
+        taken = library.claim_gifts(http, 1, "t")
+        return taken, [(url.split("/")[4], (data or {}).get("defid")) for url, data in http.posted]
+
+    def test_gifts_walk_the_queue_once_a_day_and_never_spend_points(self):
+        taken, posted = self.gifts([False, True, True, True, False])
+        self.assertEqual(taken, 4)  # three stickers and one free shop item
+        self.assertEqual([name for name, _ in posted],
+                         ["SkipDiscoveryQueueItem"] * 2 + ["ClaimItem"] * 3 + ["RedeemPoints"])
+        self.assertEqual(posted[-1][1], 1)
+        self.assertEqual(self.gifts([False]), (0, []))
+
+    def test_a_gift_is_tried_again_after_an_access_error(self):
+        self.assertEqual(self.gifts([False, False], redeem_status=401)[0], 0)
+        self.assertEqual(self.gifts([False])[0], 1)
 
 
 if __name__ == "__main__":

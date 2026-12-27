@@ -17,13 +17,21 @@ logger = logging.getLogger(__name__)
 
 COMMUNITY = "https://steamcommunity.com/"
 STORE = "https://store.steampowered.com/"
-REWARDS = "https://api.steampowered.com/ISaleItemRewardsService/"
+API = "https://api.steampowered.com/"
+REWARDS = API + "ISaleItemRewardsService/"
+ALREADY_OWNED = 9
 MAX_CLAIMS = 10   # per check; Steam allows 30 activations in an hour and a half
 MAX_CRAFTS = 20
+MAX_QUEUE = 15
+SHOP_PAGES = 40   # of 1000 items per check; the next check goes on from there
+SHOP_REST = 7 * 86400  # after the whole catalogue was seen
 WEB_PAUSE = 1.0
 MAX_BADGE_PAGES = 50
 TIMEOUT = 20
 TOKEN_MARGIN = 1800  # a web token this close to its end is replaced
+_queue_walked: Dict[int, float] = {}  # Steam ID -> when
+_shop: Dict[int, dict] = {}
+_claimed_packages: Dict[int, set] = {}
 _web_tokens: Dict[int, Tuple[str, str]] = {}  # Steam ID -> (refresh token, web token); memory only
 _ROW = re.compile(r'class="badge_row[ "]')
 _GAME = re.compile(r"/gamecards/(\d+)")
@@ -127,16 +135,83 @@ def card_drops(steam_id: int, token: str) -> Dict[int, int]:
 
 # ------------------------------------------------------------------ bonuses
 
-def claim_sticker(http: requests.Session, steam_id: int, token: str) -> bool:
-    """The free item of a seasonal sale, once a day; False when there is nothing to take."""
+def _claim_sale_items(http: requests.Session, token: str) -> int:
+    """Take the free items of a seasonal sale until none is offered; returns how many."""
     params, headers = {"access_token": token}, {"Referer": STORE}
-    answer = http.get(REWARDS + "CanClaimItem/v1", params=params, headers=headers, timeout=20)
+    taken = 0
+    while taken < 5:
+        answer = http.get(REWARDS + "CanClaimItem/v1", params=params, headers=headers, timeout=20)
+        answer.raise_for_status()
+        if not answer.json().get("response", {}).get("can_claim"):
+            break
+        answer = http.post(REWARDS + "ClaimItem/v1", params=params, headers=headers, timeout=20)
+        answer.raise_for_status()
+        if not answer.json().get("response", {}).get("communityitemid"):
+            break
+        taken += 1
+    return taken
+
+
+def _walk_queue(http: requests.Session, token: str) -> None:
+    """Go through the store's discovery queue: sale stickers are handed out at its end."""
+    answer = http.get(API + "IStoreService/GetDiscoveryQueue/v1/", timeout=30, params={
+        "access_token": token, "country_code": "US", "rebuild_queue": 1, "queue_type": 0,
+        "ignore_user_preferences": 1})
     answer.raise_for_status()
-    if not answer.json().get("response", {}).get("can_claim"):
-        return False
-    answer = http.post(REWARDS + "ClaimItem/v1", params=params, headers=headers, timeout=20)
-    answer.raise_for_status()
-    return bool(answer.json().get("response", {}).get("communityitemid"))
+    for app_id in answer.json().get("response", {}).get("appids", [])[:MAX_QUEUE]:
+        http.post(API + "IStoreService/SkipDiscoveryQueueItem/v1/", timeout=20,
+                  params={"access_token": token, "appid": app_id}).raise_for_status()
+        time.sleep(WEB_PAUSE)
+
+
+def _claim_free_shop_items(http: requests.Session, steam_id: int, token: str) -> int:
+    """Take the Points Shop items that cost nothing; a part of the huge catalogue at a time, newest first."""
+    state = _shop.setdefault(steam_id, {"cursor": "", "tried": set(), "rest_until": 0.0})
+    if time.time() < state["rest_until"]:
+        return 0
+    taken = 0
+    for _ in range(SHOP_PAGES):
+        answer = http.get(API + "ILoyaltyRewardsService/QueryRewardItems/v1/", timeout=30,
+                          params={"count": 1000, "cursor": state["cursor"]})
+        answer.raise_for_status()
+        page = answer.json().get("response", {})
+        for item in page.get("definitions", []):
+            # Strictly free single items: Steam Points are never spent.
+            if (str(item.get("point_cost")) != "0" or item.get("type") != 1 or not item.get("active")
+                    or item["defid"] in state["tried"]):
+                continue
+            reply = http.post(API + "ILoyaltyRewardsService/RedeemPoints/v1/", timeout=20,
+                              headers={"Referer": STORE}, data={"access_token": token, "defid": item["defid"]})
+            if reply.status_code in (401, 403, 429):
+                raise LibraryError("HTTP {0}".format(reply.status_code))  # not about the item: try it again later
+            state["tried"].add(item["defid"])
+            if reply.ok and reply.json().get("response", {}).get("communityitemid"):
+                taken += 1
+            time.sleep(WEB_PAUSE)
+        following = page.get("next_cursor") or ""
+        ended = not page.get("definitions") or following == state["cursor"]
+        state["cursor"] = "" if ended else following
+        if not state["cursor"]:
+            state["rest_until"] = time.time() + SHOP_REST
+            break
+    return taken
+
+
+def claim_gifts(http: requests.Session, steam_id: int, token: str) -> int:
+    """Everything Steam gives for nothing except games; returns how many items were taken."""
+    taken = _claim_sale_items(http, token)
+    if time.time() - _queue_walked.get(steam_id, 0) >= 86400:
+        try:
+            _walk_queue(http, token)
+            _queue_walked[steam_id] = time.time()
+            taken += _claim_sale_items(http, token)
+        except (requests.RequestException, ValueError) as error:
+            logger.warning("Discovery queue failed: %s", type(error).__name__)
+    try:
+        taken += _claim_free_shop_items(http, steam_id, token)
+    except (LibraryError, requests.RequestException, ValueError, KeyError) as error:
+        logger.warning("Free shop items failed: %s", type(error).__name__)
+    return taken
 
 
 def check_store(steam_id: int, token: str) -> bool:
@@ -154,19 +229,28 @@ def check_store(steam_id: int, token: str) -> bool:
 
 
 def craft_badges(http: requests.Session, steam_id: int) -> int:
-    """One level of every ordinary badge whose card set is complete; returns how many were made."""
-    games = [game for page in _badge_pages(http, steam_id) for game in parse_craftable(page)]
-    made = 0
-    for game in list(dict.fromkeys(games))[:MAX_CRAFTS]:
-        profile = COMMUNITY + "profiles/{0}/".format(steam_id)
-        answer = http.post(profile + "ajaxcraftbadge/", timeout=30, headers={
-            "Referer": profile + "gamecards/{0}/".format(game)}, data={
-            "appid": game, "series": 1, "border_color": 0, "levels": 1,
-            "sessionid": _session_id(http, "steamcommunity.com")})
-        answer.raise_for_status()
-        if answer.json().get("success") == 1:
-            made += 1
-        time.sleep(WEB_PAUSE)
+    """Every ordinary badge whose card set is complete; returns how many were made.
+
+    Looks again after crafting: spare cards may make another level, and a sale adds its own cards for each badge.
+    """
+    made, refused = 0, set()
+    profile = COMMUNITY + "profiles/{0}/".format(steam_id)
+    while made < MAX_CRAFTS:
+        games = [game for page in _badge_pages(http, steam_id) for game in parse_craftable(page)]
+        games = [game for game in dict.fromkeys(games) if game not in refused][:MAX_CRAFTS - made]
+        if not games:
+            break
+        for game in games:
+            answer = http.post(profile + "ajaxcraftbadge/", timeout=30, headers={
+                "Referer": profile + "gamecards/{0}/".format(game)}, data={
+                "appid": game, "series": 1, "border_color": 0, "levels": 1,
+                "sessionid": _session_id(http, "steamcommunity.com")})
+            answer.raise_for_status()
+            if answer.json().get("success") == 1:
+                made += 1
+            else:
+                refused.add(game)
+            time.sleep(WEB_PAUSE)
     return made
 
 
@@ -180,9 +264,12 @@ def parse_giveaways(results_html: str) -> List[int]:
     return apps
 
 
-def giveaway_package(details: dict) -> Optional[int]:
-    """The package that gives a paid game away for good; None for DLC, free-to-play and ordinary offers."""
-    if details.get("type") != "game":
+def giveaway_package(details: dict, owned: Iterable[int] = ()) -> Optional[int]:
+    """The package that gives something paid away for good: a game, or a DLC of a game that is owned."""
+    if details.get("type") == "dlc":
+        if int((details.get("fullgame") or {}).get("appid") or 0) not in owned:
+            return None
+    elif details.get("type") != "game":
         return None
     for group in details.get("package_groups") or ():
         for sub in group.get("subs", ()):
@@ -192,8 +279,9 @@ def giveaway_package(details: dict) -> Optional[int]:
     return None
 
 
-def claim_giveaways(http: requests.Session, owned: Iterable[int]) -> List[str]:
-    """Add paid games that are free to keep right now; returns the names of the added ones."""
+def claim_giveaways(http: requests.Session, owned: Iterable[int], steam_id: int = 0) -> List[str]:
+    """Add paid games and DLC that are free to keep right now; returns the names of the added ones."""
+    claimed = _claimed_packages.setdefault(steam_id, set())
     answer = http.get(STORE + "search/results/", timeout=30, params={
         "specials": 1, "maxprice": "free", "infinite": 1, "start": 0, "count": 50})
     answer.raise_for_status()
@@ -203,15 +291,18 @@ def claim_giveaways(http: requests.Session, owned: Iterable[int]) -> List[str]:
         entry = http.get(STORE + "api/appdetails", params={"appids": app_id}, timeout=20)
         entry.raise_for_status()
         details = (entry.json() or {}).get(str(app_id), {}).get("data") or {}
-        package = giveaway_package(details)
-        if package is None:
+        package = giveaway_package(details, owned)
+        if package is None or package in claimed:
             continue
         reply = http.post(STORE + "freelicense/addfreelicense/{0}".format(package), timeout=30, data={
             "ajax": "true", "sessionid": _session_id(http, "store.steampowered.com")})
         body = reply.json() if reply.ok else None
         refused = body.get("purchaseresultdetail") or body.get("error") if isinstance(body, dict) else None
         if reply.ok and not refused:
+            claimed.add(package)
             added.append(str(details.get("name") or app_id))
+        elif refused == ALREADY_OWNED:
+            claimed.add(package)
         else:
             logger.warning("Giveaway %s was not added: HTTP %s, %s", app_id, reply.status_code, refused)
     return added
@@ -220,8 +311,8 @@ def claim_giveaways(http: requests.Session, owned: Iterable[int]) -> List[str]:
 def bonuses(steam_id: int, token: str, wanted: Tuple[str, ...], owned: Iterable[int]) -> dict:
     """Do the ``wanted`` chores: {chore: result}, None for one that failed. Blocking ``requests``."""
     chores = {
-        "sticker": lambda http: claim_sticker(http, steam_id, token),
-        "free_games": lambda http: claim_giveaways(http, owned),
+        "sticker": lambda http: claim_gifts(http, steam_id, token),
+        "free_games": lambda http: claim_giveaways(http, owned, steam_id),
         "craft_badges": lambda http: craft_badges(http, steam_id),
     }
     results = {}

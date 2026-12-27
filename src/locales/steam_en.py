@@ -66,7 +66,7 @@ MESSAGES = {
     "steam.guard.otpauth_no_secret": "The otpauth link has no secret parameter.",
     "steam.guard.otpauth_unreadable": "Could not read the secret from the otpauth link.",
     'steam.alert.achievements_done': 'Achievements finished. Games: {done}/{total}, unlocked: {unlocked}, protected: {protected}, errors: {failed}.',
-    'steam.alert.sticker': 'Took the free sale sticker.',
+    'steam.alert.sticker': 'Took free Steam gifts: {count}.',
     'steam.alert.free_games': 'Added to the library for free: {names}.',
     'steam.alert.badges': 'Badges crafted: {count}.',
     'steam.session.login_expired': 'The login request ran out. Enter a fresh code and I will sign in. Nothing needs to be started again.',

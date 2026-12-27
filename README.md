@@ -63,11 +63,11 @@ flowchart TD
 
 "Farm cards" runs the games that still have card drops: The fast way: half an hour all together with your own games, then each one alone for 15 seconds. It does not always work, so the bot counts cards: with fewer than three in three rounds it uses the steady way for 12 hours (45 minutes of one game, 15 minutes of your hours), then tries again. Games played for less than 3 hours usually give no cards; they gather time together with the rest. "Achievements" unlocks them gradually, one every 20–60 minutes while the game runs, in one game or all owned games in turn, and carries on after a restart. Server-protected achievements cannot be unlocked. Both features break Steam rules: use at your own risk.
 
-**🤖 Autopilot** turns on card farming, the sticker and game giveaways with one button. Badges (the cards are spent) and achievements are switched on separately.
+**🤖 Autopilot** is on from the start for new accounts and is turned on once for older ones: card farming, Steam gifts, giveaways and badges (their cards are spent). One button turns it off. Achievements are switched on separately. A new account starts by itself once its games are chosen.
 
 **🔍 Check** in the "🌾 Farm" section shows what works: sign-in, the saved token, hours, access to the Steam site, cards, bonuses and reading achievements. It only reads. Visibility to friends and account deletion are under "✏️ Edit".
 
-**🎁 Bonuses** (off until you turn them on): the daily sticker of a seasonal sale, paid games that are free to keep, and badges from complete sets of ordinary cards (the cards are spent). Achievements have a speed setting and a list of games to leave out.
+**🎁 Bonuses:** sale stickers (the bot goes through the discovery queue itself), Points Shop items that cost 0, game and DLC giveaways, badges from complete sets. No money or Steam Points are spent. Achievements have a speed setting and a list of games to leave out.
 
 ## 🔐 Encryption
 

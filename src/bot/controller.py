@@ -770,7 +770,9 @@ class BoosterController:
                 await self._render_games(chat_id, 0, 0, state, note=html.escape(str(error)))
                 return
             self.database.set_priority(account.id, int(data.get("priority") or 0), int(data.get("percent", 50)))
-            call = call._replace(account_id=account.id)
+            self.sessions.set_autopilot(account.id, True)
+            await self.start_account(chat_id, account.id, call.page, state)  # nothing else to press
+            return
         await state.clear()
         await self.render_account(chat_id, call.account_id, call.page, True)
 

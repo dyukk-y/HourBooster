@@ -663,6 +663,13 @@ class AutostartTests(ManagerCase):
         self.stop_and_wait()
         self.assertFalse(self.remembered())
 
+    def test_autopilot_is_switched_on_once_for_older_accounts(self):
+        self.manager.autostart()
+        self.assertTrue(self.database.get_account(self.account.id).farm_cards)
+        self.manager.set_autopilot(self.account.id, False)
+        self.manager.autostart()  # the owner's choice stays
+        self.assertFalse(self.database.get_account(self.account.id).farm_cards)
+
     def test_restart_of_the_bot_resumes_only_the_accounts_that_were_running(self):
         other = self.database.create_account("Other", "other", "pw", [440])
         self.start()

@@ -623,6 +623,10 @@ class Database:
                 [(key, self._seal(value, key) if key in SECRET_SETTINGS else value) for key, value in values.items()],
             )
 
+    def account_ids(self) -> List[int]:
+        with self._lock:
+            return [int(row[0]) for row in self._connection.execute("SELECT id FROM accounts ORDER BY id")]
+
     def add_event(self, account_id: int, message: str) -> None:
         """Remember news for the daily summary."""
         with self._lock, self._connection:
