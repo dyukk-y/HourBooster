@@ -156,7 +156,9 @@ def farm_lines(account: Account, snapshot: SessionSnapshot) -> str:
         cards, games = snapshot.cards_left
         if cards:
             text += t("bot.cards.left", cards=cards, games=games, now=t(
-                "bot.cards.now_cards" if snapshot.cards_now else "bot.cards.now_hours")) + "\n"
+                "bot.cards.now_" + snapshot.cards_now)) + "\n"
+        if snapshot.cards_dropped:
+            text += t("bot.cards.dropped", count=snapshot.cards_dropped) + "\n"
         if not cards or snapshot.cards_state == "failing":
             text += t("bot.cards." + (snapshot.cards_state or "waiting")) + "\n"
     if snapshot.achievements:

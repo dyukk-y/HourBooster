@@ -204,4 +204,6 @@ MESSAGES = {
     'bot.check.note': 'The check only reads: it unlocks, claims and spends nothing.',
     'bot.log.edits_blocked': 'Telegram blocked editing for {seconds} s. Until then screens come as a new message.',
     'bot.log.sends_blocked': 'Telegram blocked sending for {seconds} s. Boosting goes on.',
+    'bot.cards.now_fast': 'hours and cards together',
+    'bot.cards.dropped': '🃏 Dropped since the start: <b>{count}</b>',
 }

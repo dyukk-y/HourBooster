@@ -52,6 +52,7 @@ AUTOPILOT_BONUSES = ("sticker", "free_games")
 UNEXPECTED_RETRIES = 5  # unexplained errors in a row before the retries become rare
 BAD_CREDENTIALS = 5
 GAME_TAG = "[app:{0}]"  # in messages; the bot puts the game's name there when it sends them
+SWITCH_SECONDS = 5.0
 JOBS_BREAK = 300.0  # after an unexpected error in cards, bonuses or achievements
 REQUEST_GONE = (9, 27)  # Steam no longer knows the login request, or it expired
 THROTTLED_RESULTS = frozenset({EResult.RateLimitExceeded, EResult.AccountLoginDeniedThrottle})
@@ -251,7 +252,9 @@ class SteamSessionManager:
                 # The other device left; play our games again (rate-limited, the hold loop retries).
                 self._resume_games(session, client)
                 return
-            lost_game = session.game_confirmed and not app_id and not self._idle(session)
+            # Right after a change of card games "nothing is running" is only our own switching.
+            switching = session.account.farm_cards and time.monotonic() - session.sent_at < SWITCH_SECONDS
+            lost_game = session.game_confirmed and not app_id and not switching and not self._idle(session)
             if session.was_active and (blocked or lost_game):
                 if session.status == SessionStatus.PAUSED:
                     return
@@ -285,13 +288,12 @@ class SteamSessionManager:
     def _games_now(session: Session) -> tuple:
         """What Steam should be told right now.
 
-        A game whose cards are due runs alone for one half of the time. Otherwise: the game whose achievements
-        are due, the owner's games (the priority one always, the rest for their share) and games warming up.
+        A game whose cards are due runs alone when the card farm says so. Otherwise: the game whose achievements
+        are due, the owner's games (the priority one always, the rest for their share) and other card games.
         """
         account = session.account
-        solo = session.farm.solo() if account.farm_cards else 0
-        if solo and (time.monotonic() - session.games_since) % (2 * ROTATION_SECONDS) < ROTATION_SECONDS:
-            return (solo,), ""
+        if account.farm_cards and session.farm.alone:
+            return (session.farm.alone,), ""
         games = tuple(account.games)
         if account.priority_game in games:
             phase = (time.monotonic() - session.games_since) % ROTATION_SECONDS
@@ -303,8 +305,8 @@ class SteamSessionManager:
             playing = session.job.playing
             games = (playing,) + tuple(game for game in games if game != playing)
         if account.farm_cards:
-            room = MAX_GAMES // 2  # a long list of the owner must not push every warming game out
-            games = tuple(dict.fromkeys(games[:room] + session.farm.warming() + games[room:]))
+            room = MAX_GAMES // 2  # a long list of the owner must not push every card game out
+            games = tuple(dict.fromkeys(games[:room] + session.farm.together() + games[room:]))
         limit = MAX_GAMES - (1 if account.custom_game_name else 0)
         return games[:limit], account.custom_game_name
 
@@ -341,6 +343,7 @@ class SteamSessionManager:
         self._book_hours(session)
         session.sent_games = self._games_now(session)
         client.set_played_games(*session.sent_games)
+        session.sent_at = time.monotonic()
         if self._idle(session):
             self._end_boost(session)
             session.game_confirmed = False
@@ -586,6 +589,10 @@ class SteamSessionManager:
                             and time.monotonic() - session.counted_at >= HOURS_FLUSH_SECONDS):
                         self._book_hours(session)
                         self._check_goals(session)
+                    if session.account.farm_cards:
+                        session.farm.tick(time.monotonic(), session.sent_games[0] if session.sent_games else (),
+                                          bool(session.account.games or session.account.custom_game_name
+                                               or session.farm.together() or session.job))
                     if not session.cancelled.is_set() and self._games_now(session) != session.sent_games:
                         self._send_games(session, client)
                 if session.account.online != session.sent_online:
@@ -608,7 +615,10 @@ class SteamSessionManager:
         if session.check is not None:
             session.check.step(client, token.steam_id, token.token, session.account.games)
         if session.account.farm_cards and session.status == SessionStatus.ACTIVE:
+            dropped = session.farm.dropped
             outcome = session.farm.step(client, token.steam_id, token.token)
+            if session.farm.dropped > dropped and session.account.craft_badges:
+                session.bonuses.check_soon()
             if outcome == "done":
                 self._report(session, t("steam.alert.cards_done"))
         self._run_bonuses(session, client, token)
@@ -717,6 +727,8 @@ class SteamSessionManager:
                 session.counted_at = None
                 self._database.stop_boost(session.account.id)
                 session.boost_recorded = False
+                if not self._idle(session):
+                    session.farm.restart()
 
     # --------------------------------------------------------- outage bookkeeping
 

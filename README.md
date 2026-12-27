@@ -61,7 +61,7 @@ flowchart TD
 
 ## 🃏 Cards and 🏆 achievements
 
-"Farm cards" runs the games that still have card drops: up to 3 hours together with your own games, then one at a time. Several running games give almost no cards, so the bot alternates: half an hour of cards, half an hour of hours in your games. "Achievements" unlocks them gradually, one every 20–60 minutes while the game runs, in one game or all owned games in turn, and carries on after a restart. Server-protected achievements cannot be unlocked. Both features break Steam rules: use at your own risk.
+"Farm cards" runs the games that still have card drops: The fast way: half an hour all together with your own games, then each one alone for 15 seconds. It does not always work, so the bot counts cards: with fewer than three in three rounds it uses the steady way for 12 hours (45 minutes of one game, 15 minutes of your hours), then tries again. Games played for less than 3 hours usually give no cards; they gather time together with the rest. "Achievements" unlocks them gradually, one every 20–60 minutes while the game runs, in one game or all owned games in turn, and carries on after a restart. Server-protected achievements cannot be unlocked. Both features break Steam rules: use at your own risk.
 
 **🤖 Autopilot** turns on card farming, the sticker and game giveaways with one button. Badges (the cards are spent) and achievements are switched on separately.
 

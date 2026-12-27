@@ -6,6 +6,7 @@ from unittest import mock
 
 import gevent
 import vdf
+from steam.enums.emsg import EMsg
 
 from src.i18n import t
 from src.steam import achievements, jobs, library, steam_manager
@@ -34,9 +35,73 @@ class PureTests(unittest.TestCase):
 
     def test_farm_warms_up_then_wants_one_game_alone(self):
         farm = jobs.CardFarm()
-        self.assertEqual((farm.solo(), farm.warming()), (0, ()))
+        self.assertEqual((farm.solo(), farm.together()), (0, ()))
         farm.drops = {1: (3, 10), 2: (2, 0), 3: (1, 200)}
-        self.assertEqual((farm.solo(), farm.warming(), farm.left()), (3, (1, 2), (6, 3)))
+        self.assertEqual((farm.solo(), farm.together(), farm.left()), (3, (3, 1, 2), (6, 3)))
+        farm.steady_until = 1e9
+        self.assertEqual(farm.together(), (1, 2))
+
+
+class FarmTurnTests(unittest.TestCase):
+    """The order in which card games run, minute by minute."""
+
+    def run_farm(self, farm, seconds, others=True, start=0):
+        """[(second, game running alone or 0)], one entry per change."""
+        turns = []
+        for now in range(start, start + seconds):
+            farm.tick(float(now), farm.together() + (730,), others)
+            if not turns or turns[-1][1] != farm.alone:
+                turns.append((now - start, farm.alone))
+        return turns
+
+    def farm(self, count, minutes=500):
+        farm = jobs.CardFarm()
+        farm.drops = {app: (3, minutes) for app in range(1, count + 1)}
+        return farm
+
+    def check(self, farm, dropped, now):
+        before = farm.drops
+        farm.drops = {app: (left - dropped.get(app, 0), minutes) for app, (left, minutes) in before.items()}
+        return farm._judge(before, float(now))
+
+    def test_the_fast_way_runs_all_together_then_each_alone(self):
+        self.assertEqual(self.run_farm(self.farm(3), 1900), [(0, 0), (1800, 1), (1815, 2), (1830, 3), (1845, 0)])
+
+    def test_the_fast_way_goes_on_while_it_brings_cards(self):
+        farm = self.farm(3)
+        self.run_farm(farm, 5600)
+        self.assertEqual(self.check(farm, {1: 2, 2: 1}, 5600), 3)
+        self.assertTrue(farm.fast)
+
+    def test_without_cards_the_steady_way_takes_over_and_the_fast_one_is_tried_again_later(self):
+        farm = self.farm(3)
+        self.run_farm(farm, 5600)
+        self.check(farm, {1: 1}, 5600)
+        self.assertFalse(farm.fast)
+        self.assertEqual(self.run_farm(farm, 5000, start=5600), [(0, 1), (2700, 0), (3600, 1)])
+        farm.tick(5600 + jobs.STEADY_FOR, (), True)
+        self.assertTrue(farm.fast)
+
+    def test_a_single_game_runs_alone_all_the_time_when_there_is_nothing_else(self):
+        self.assertEqual(self.run_farm(self.farm(1), 9000, others=False), [(0, 1)])
+
+    def test_warming_up_is_not_held_against_the_fast_way(self):
+        farm = self.farm(3, minutes=5)
+        self.run_farm(farm, 8000)
+        self.check(farm, {}, 8000)
+        self.assertTrue(farm.fast)
+
+    def test_an_early_card_shows_that_no_warm_up_is_needed(self):
+        farm = self.farm(2, minutes=5)
+        self.assertEqual(farm.solo(), 0)
+        self.check(farm, {1: 1}, 10)
+        self.assertEqual(farm.solo(), 1)
+
+    def test_an_interruption_starts_the_round_anew(self):
+        farm = self.farm(3)
+        self.run_farm(farm, 1820)
+        farm.restart()
+        self.assertEqual(self.run_farm(farm, 1000, start=2000), [(0, 0)])
 
 
 class AccessTokenTests(unittest.TestCase):
@@ -68,31 +133,29 @@ class AccessTokenTests(unittest.TestCase):
 class GamesNowTests(unittest.TestCase):
     """What runs at a given minute of the session."""
 
-    def games(self, minute, drops=None, playing=0, games=(730, 570), **fields):
+    def games(self, alone=0, drops=None, playing=0, games=(730, 570), **fields):
         account = Account(1, "t", "u", "p", games, 0, None, 0, 0, farm_cards=drops is not None, **fields)
         session = Session(account=account)
         session.farm.drops = drops
+        session.farm.steady_until = 1e12
+        session.farm.alone = alone
         session.games_since = 1000.0
         if playing:
             session.job = jobs.AchievementJob([playing])
             session.job.playing = playing
-        with mock.patch.object(steam_manager.time, "monotonic", return_value=1000.0 + minute * 60):
+        with mock.patch.object(steam_manager.time, "monotonic", return_value=1000.0):
             return steam_manager.SteamSessionManager._games_now(session)[0]
 
     def test_hours_go_on_beside_achievements(self):
         self.assertEqual(self.games(0, playing=10), (10, 730, 570))
 
-    def test_cards_and_hours_take_turns(self):
+    def test_a_card_game_runs_alone_or_beside_the_others(self):
         drops = {440: (1, 500), 20: (1, 5)}
-        self.assertEqual(self.games(5, drops, playing=10), (440,))
-        self.assertEqual(self.games(35, drops, playing=10), (10, 730, 570, 20))
-        self.assertEqual(self.games(65, drops, playing=10), (440,))
-
-    def test_warming_games_run_with_the_owners_games(self):
-        self.assertEqual(self.games(5, {20: (1, 5)}), (730, 570, 20))
+        self.assertEqual(self.games(440, drops, playing=10), (440,))
+        self.assertEqual(self.games(0, drops, playing=10), (10, 730, 570, 20))
 
     def test_a_long_list_leaves_room_for_warming_games(self):
-        games = self.games(5, {900 + i: (1, 0) for i in range(5)}, games=tuple(range(1, 33)))
+        games = self.games(0, {900 + i: (1, 0) for i in range(5)}, games=tuple(range(1, 33)))
         self.assertEqual(len(games), 32)
         self.assertTrue(set(range(900, 905)) <= set(games))
 
@@ -136,13 +199,36 @@ class JobTests(ManagerCase):
             client = self.world.clients[0]
             self.wait_for(lambda: client.played == [440], "card game")
             snapshot = self.manager.get_snapshot(self.account.id)
-            self.assertEqual((snapshot.cards_left, snapshot.cards_now), ((1, 1), True))
+            self.assertEqual((snapshot.cards_left, snapshot.cards_now), ((1, 1), "cards"))
             drops[0] = {}
             self.wait_for(lambda: client.played == [730, 570], "usual games")
         self.assertTrue(self.database.get_account(self.account.id).farm_cards)  # new games may bring new cards
         self.assertEqual(self.manager.get_snapshot(self.account.id).cards_state, "done")
         self.assertEqual([event[2] for event in self.database.list_events()], [t("steam.alert.cards_done")])
         self.assertEqual(self.drain_alerts(), [])
+
+    def test_the_fast_way_over_a_session(self):
+        drops = [{10: 2, 20: 1, 30: 1}]
+        with mock.patch.object(library, "access_token", lambda *a: "web"), \
+                mock.patch.object(library, "owned_games", lambda *a: {10: 500, 20: 500, 30: 500}), \
+                mock.patch.object(library, "card_drops", lambda *a: drops[0]), \
+                mock.patch.object(jobs, "TOGETHER_SECONDS", 0.3), mock.patch.object(jobs, "SWEEP_SECONDS", 0.1), \
+                mock.patch.object(jobs, "SWEEP_CHECK_DELAY", 0.0):
+            self.manager.set_farm_cards(self.account.id, True)
+            self.manager.set_bonus(self.account.id, "craft_badges", True)
+            self.account = self.database.get_account(self.account.id)
+            self.start()
+            self.wait_status(SessionStatus.ACTIVE)
+            client = self.world.clients[0]
+            self.wait_for(lambda: client.played == [730, 570, 10, 20, 30], "all together")
+            for game in (10, 20, 30):
+                self.wait_for(lambda: client.played == [game], "one alone")
+                client.say(EMsg.ClientPlayingSessionState, playing_blocked=False, playing_app=game)
+                client.say(EMsg.ClientPlayingSessionState, playing_blocked=False, playing_app=0)
+                self.assertEqual(self.status(), SessionStatus.ACTIVE)  # our own switching is not a pause
+            drops[0] = {10: 1, 20: 1, 30: 1}
+            self.wait_for(lambda: self.manager.get_snapshot(self.account.id).cards_dropped == 1, "a card")
+            self.assertEqual(self.manager.get_snapshot(self.account.id).cards_now, "fast")
 
     def test_unlocks_one_at_a_time_while_the_game_runs(self):
         locked = {10: 0, 20: 2}

@@ -48,7 +48,8 @@ class SessionSnapshot:
     down_since: Optional[float] = None
     retry_at: Optional[float] = None
     cards_left: tuple = (0, 0)  # (cards, games) while farming
-    cards_now: bool = False  # a card game is running alone at the moment
+    cards_now: str = "hours"  # "fast" (everything together), "cards" (one game alone) or "hours"
+    cards_dropped: int = 0  # since the account was started
     achievements: Optional[tuple] = None  # (done, total, unlocked, protected, failed) while unlocking
     cards_state: str = ""  # "failing", "done" or "" (not read yet)
     bonus_failed: tuple = ()
@@ -90,6 +91,7 @@ class Session:
     pending_alerted: bool = False
     login_lapsed: bool = False
     jobs_after: float = 0.0
+    sent_at: float = float("-inf")
     check: Optional[Check] = None
     credential_auths: List[float] = field(default_factory=list)
     codes: queue.Queue = field(default_factory=queue.Queue)  # (code, is_auto)
@@ -110,8 +112,8 @@ class Session:
             guard_type=self.guard_type,
             boost_recorded=self.boost_recorded,
             cards_left=self.farm.left() if self.account.farm_cards else (0, 0),
-            cards_now=bool(self.account.farm_cards and self.farm.solo()
-                           and self.sent_games and self.sent_games[0] == (self.farm.solo(),)),
+            cards_now="fast" if self.farm.fast else "cards" if self.farm.alone else "hours",
+            cards_dropped=self.farm.dropped if self.account.farm_cards else 0,
             achievements=self.job.progress() if self.job else None,
             cards_state="failing" if self.farm.failing else "done" if self.farm.drops == {} else "",
             bonus_failed=self.bonuses.failed,
